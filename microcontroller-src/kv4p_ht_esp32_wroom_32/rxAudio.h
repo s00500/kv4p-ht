@@ -86,8 +86,12 @@ inline void setUpADCAttenuator() {
 }
 
 void initI2SRx() {
+  Serial.printf("[RX] initI2SRx starting, free heap: %d\n", ESP.getFreeHeap());
+
   injectADCBias();
   setUpADCAttenuator();
+  Serial.println("[RX] ADC configured");
+
   //AudioToolsLogger.begin(debugPrinter, AudioToolsLogLevel::Debug);
   auto config = in.defaultConfig(RX_MODE);
   config.copyFrom(rxInfo);
@@ -96,23 +100,42 @@ void initI2SRx() {
   config.auto_clear = false;
   config.adc_pin = hw.pins.pinAudioIn;
   config.sample_rate = AUDIO_SAMPLE_RATE * 1.02; // 2% over sample rate to avoid buffer underruns
+  Serial.println("[RX] Starting analog input...");
   in.begin(config);
+  Serial.println("[RX] Analog input started");
+
+  // Configure OPUS encoder settings BEFORE calling rxOut.begin()
+  // (rxOut.begin() will call rxEnc.begin() internally)
   rxEnc.setAudioInfo(rxInfo);
-  // configure OPUS additinal parameters
   auto &encoderConfig = rxEnc.config();
   encoderConfig.application = OPUS_APPLICATION_AUDIO;
   encoderConfig.frame_sizes_ms_x2 = OPUS_FRAMESIZE_40_MS;
   encoderConfig.vbr = 1;
   encoderConfig.max_bandwidth = OPUS_BANDWIDTH_NARROWBAND;
-  rxEnc.begin(encoderConfig);
+  Serial.println("[RX] Opus encoder configured");
+
   // effects
+  Serial.printf("[RX] Setting up effects, free heap: %d\n", ESP.getFreeHeap());
   effects.clear();
+  Serial.println("[RX] Adding effects...");
   effects.addEffect(dcOffsetRemover);
+  Serial.println("[RX] Added dcOffsetRemover");
   effects.addEffect(gain);
+  Serial.println("[RX] Added gain");
   effects.addEffect(mute);
+  Serial.println("[RX] Added mute");
   effects.begin(rxInfo);
-  // open output
-  rxOut.begin(rxInfo);
+  Serial.println("[RX] Effects started");
+
+  // Start the encoded output stream (this will call rxEnc.begin() internally)
+  Serial.println("[RX] Starting encoded output stream...");
+  if (!rxOut.begin(rxInfo)) {
+    Serial.println("[RX] ERROR: Failed to start encoded output stream!");
+    return;
+  }
+  Serial.println("[RX] Encoded output stream started");
+
+  Serial.printf("[RX] initI2SRx complete, free heap: %d\n", ESP.getFreeHeap());
   rxStreamConfigured = true;
 }
 
@@ -126,7 +149,7 @@ void endI2SRx() {
 }
   
 void rxAudioLoop() {
-  if (mode == MODE_RX) {
+  if (mode == MODE_RX && rxStreamConfigured) {
     mute.setActive(squelched);
     rxCopier.copy();
     esp_task_wdt_reset();

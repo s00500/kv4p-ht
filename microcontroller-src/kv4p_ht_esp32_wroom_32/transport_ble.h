@@ -254,20 +254,28 @@ private:
 
 // BLE Server Callbacks Implementation
 void BLEServerCallbacksImpl::onConnect(BLEServer *pServer) {
+  Serial.println("[BLE] Client connected");
   if (g_bleTransport) {
     g_bleTransport->onConnect();
   }
 }
 
 void BLEServerCallbacksImpl::onDisconnect(BLEServer *pServer) {
+  Serial.println("[BLE] Client DISCONNECTED!");
   if (g_bleTransport) {
     g_bleTransport->onDisconnect();
   }
 }
 
 void BLEServerCallbacksImpl::onMtuChanged(BLEServer *pServer, esp_ble_gatts_cb_param_t *param) {
-  if (g_bleTransport) {
-    g_bleTransport->onMtuChanged(param->mtu.mtu);
+  Serial.println("[BLE] MTU changed callback");
+  // Use pServer to get MTU instead of param to avoid potential issues
+  if (g_bleTransport && pServer != nullptr) {
+    uint16_t mtu = pServer->getPeerMTU(pServer->getConnId());
+    Serial.printf("[BLE] MTU: %d\n", mtu);
+    if (mtu > 0) {
+      g_bleTransport->onMtuChanged(mtu);
+    }
   }
 }
 

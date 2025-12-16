@@ -34,6 +34,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 const uint16_t FIRMWARE_VER = 16;  // Bumped for BLE support
 
+// Set to true to disable USB transport detection (use BLE only, Serial still works for logging)
+#define BLE_ONLY_MODE true
+
 const uint32_t RSSI_REPORT_INTERVAL_MS = 100;
 
 // Transport instances
@@ -84,11 +87,23 @@ void setMode(Mode newMode) {
 }
 
 void setup() {
-  boardSetup();
+  // Early serial init for debugging
+  Serial.begin(115200);
+  delay(100);
+  Serial.println("\n\n[BOOT] setup() starting...");
+  Serial.flush();
 
-  // Initialize USB transport first (handles Serial setup)
+  boardSetup();
+  Serial.println("[BOOT] boardSetup done");
+  Serial.flush();
+
+  // Initialize USB transport first (handles Serial setup for logging)
   usbTransport.begin();
+#if BLE_ONLY_MODE
+  activeTransport = nullptr;  // Wait for BLE connection
+#else
   activeTransport = &usbTransport;  // Default to USB
+#endif
 
   Serial.println();
   Serial.println("===== kv4p serial output =====");
@@ -100,7 +115,11 @@ void setup() {
   Serial.println("==============================");
 
   // Initialize BLE transport (starts advertising)
+  Serial.println("[BOOT] Starting BLE...");
+  Serial.flush();
   bleTransport.begin();
+  Serial.println("[BOOT] BLE started");
+  Serial.flush();
 
   // Configure watch dog timer (WDT), which will reset the system if it gets stuck somehow.
   esp_task_wdt_init(10, true);  // Reboot if locked up for a bit
@@ -126,6 +145,8 @@ void setup() {
   setMode(MODE_STOPPED);
   ledSetup();
   sendHello();
+  Serial.println("[BOOT] Setup complete!");
+  Serial.flush();
   _LOGI("Setup is finished");
 }
 
@@ -251,13 +272,31 @@ void rssiLoop() {
   }
 }
 
-// Handle transport switching (USB takes priority over BLE)
+// Handle transport switching (USB takes priority over BLE unless BLE_ONLY_MODE)
 void transportLoop() {
+#if BLE_ONLY_MODE
+  // BLE only mode - ignore USB transport, use BLE exclusively
+  if (bleTransport.isConnected()) {
+    if (activeTransport != &bleTransport) {
+      activeTransport = &bleTransport;
+      Serial.println("[TRANSPORT] BLE connected - sending HELLO");
+      sendHello();
+      esp_task_wdt_reset();
+      Serial.println("[TRANSPORT] HELLO sent");
+    }
+  } else if (activeTransport == &bleTransport) {
+    // BLE disconnected
+    Serial.println("[TRANSPORT] BLE disconnected");
+    activeTransport = nullptr;
+    if (mode != MODE_STOPPED) {
+      setMode(MODE_STOPPED);
+    }
+  }
+#else
   // USB takes priority when connected
   if (usbTransport.isConnected()) {
     if (activeTransport != &usbTransport) {
       activeTransport = &usbTransport;
-      // Serial.println("[TRANSPORT] Switched to USB transport");
       _LOGI("Switched to USB transport");
       // Send hello on new transport
       sendHello();
@@ -268,22 +307,20 @@ void transportLoop() {
   else if (bleTransport.isConnected()) {
     if (activeTransport != &bleTransport) {
       activeTransport = &bleTransport;
-      //Serial.println("[TRANSPORT] Switched to BLE transport - sending HELLO");
       _LOGI("Switched to BLE transport");
       // Send hello on new transport
       sendHello();
       esp_task_wdt_reset();
-      //Serial.println("[TRANSPORT] HELLO sent");
     }
   }
   // No transport connected - keep current selection but stop radio activity
   else if (activeTransport != nullptr && !activeTransport->isConnected()) {
     // Optionally stop radio when no transport is connected
     if (mode != MODE_STOPPED) {
-      //Serial.println("[TRANSPORT] No transport connected, stopping radio");
       setMode(MODE_STOPPED);
     }
   }
+#endif
 }
 
 void loop() {

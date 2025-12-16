@@ -85,7 +85,10 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
 
     final radioMode = radioModeAsync.valueOrNull ?? RadioMode.stopped;
     final sMeterValue = sMeterAsync.valueOrNull ?? 0;
-    final isConnected =
+    // Check both the stream value and the direct isConnected property
+    // The stream might not have emitted yet, but isConnected is always current
+    final bleManager = ref.read(bleManagerProvider);
+    final isConnected = bleManager.isConnected ||
         connectionStatusAsync.valueOrNull == BleConnectionStatus.connected;
 
     return Scaffold(
