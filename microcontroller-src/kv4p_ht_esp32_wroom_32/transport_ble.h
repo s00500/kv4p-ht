@@ -22,17 +22,18 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
+#include <esp_task_wdt.h>
 #include <queue>
 
 // KV4P BLE Service and Characteristic UUIDs
-#define KV4P_SERVICE_UUID        "12345678-1234-5678-1234-56789abcdef0"
-#define KV4P_RX_CHAR_UUID        "12345678-1234-5678-1234-56789abcdef1"  // Phone writes to ESP32
-#define KV4P_TX_CHAR_UUID        "12345678-1234-5678-1234-56789abcdef2"  // ESP32 notifies phone
+#define KV4P_SERVICE_UUID "12345678-1234-5678-1234-56789abcdef0"
+#define KV4P_RX_CHAR_UUID "12345678-1234-5678-1234-56789abcdef1"  // Phone writes to ESP32
+#define KV4P_TX_CHAR_UUID "12345678-1234-5678-1234-56789abcdef2"  // ESP32 notifies phone
 
 // BLE configuration for maximum throughput
-#define BLE_DEVICE_NAME          "KV4P-HT"
-#define BLE_DEFAULT_MTU          512  // Request high MTU (max 517 for BLE 4.2)
-#define BLE_RX_BUFFER_SIZE       4096 // Ring buffer for incoming data
+#define BLE_DEVICE_NAME "KV4P-HT"
+#define BLE_DEFAULT_MTU 512      // Request high MTU (max 517 for BLE 4.2)
+#define BLE_RX_BUFFER_SIZE 4096  // Ring buffer for incoming data
 
 // Forward declaration
 class BLETransport;
@@ -67,16 +68,15 @@ class BLETransport : public Transport {
   friend class BLERxCallbacksImpl;
 
 public:
-  BLETransport() :
-    _server(nullptr),
-    _service(nullptr),
-    _rxChar(nullptr),
-    _txChar(nullptr),
-    _connected(false),
-    _initialized(false),
-    _mtu(23),  // Default BLE MTU
-    _rxReadIdx(0),
-    _rxWriteIdx(0) {
+  BLETransport() : _server(nullptr),
+                   _service(nullptr),
+                   _rxChar(nullptr),
+                   _txChar(nullptr),
+                   _connected(false),
+                   _initialized(false),
+                   _mtu(23),  // Default BLE MTU
+                   _rxReadIdx(0),
+                   _rxWriteIdx(0) {
     g_bleTransport = this;
   }
 
@@ -104,15 +104,13 @@ public:
     // Create RX Characteristic (phone writes to ESP32)
     _rxChar = _service->createCharacteristic(
       KV4P_RX_CHAR_UUID,
-      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
-    );
+      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
     _rxChar->setCallbacks(new BLERxCallbacksImpl());
 
     // Create TX Characteristic (ESP32 notifies phone)
     _txChar = _service->createCharacteristic(
       KV4P_TX_CHAR_UUID,
-      BLECharacteristic::PROPERTY_NOTIFY | BLECharacteristic::PROPERTY_READ
-    );
+      BLECharacteristic::PROPERTY_NOTIFY | BLECharacteristic::PROPERTY_READ);
     // Add CCCD descriptor for notifications
     _txChar->addDescriptor(new BLE2902());
 
@@ -139,11 +137,11 @@ public:
     }
     BLEDevice::deinit(true);
 
-    _server = nullptr;
-    _service = nullptr;
-    _rxChar = nullptr;
-    _txChar = nullptr;
-    _connected = false;
+    _server      = nullptr;
+    _service     = nullptr;
+    _rxChar      = nullptr;
+    _txChar      = nullptr;
+    _connected   = false;
     _initialized = false;
   }
 
@@ -159,13 +157,14 @@ public:
     size_t sent = 0;
     while (sent < len) {
       size_t toSend = min(chunkSize, len - sent);
-      _txChar->setValue((uint8_t*)(data + sent), toSend);
+      _txChar->setValue((uint8_t *)(data + sent), toSend);
       _txChar->notify();
       sent += toSend;
 
       // Small delay between fragments to avoid BLE congestion
       if (sent < len) {
         delay(1);
+        esp_task_wdt_reset();  // Feed watchdog during long transfers
       }
     }
     return sent;
@@ -186,7 +185,7 @@ public:
     if (!_initialized || available() == 0) return -1;
 
     uint8_t byte = _rxBuffer[_rxReadIdx];
-    _rxReadIdx = (_rxReadIdx + 1) % BLE_RX_BUFFER_SIZE;
+    _rxReadIdx   = (_rxReadIdx + 1) % BLE_RX_BUFFER_SIZE;
     return byte;
   }
 
@@ -210,7 +209,7 @@ public:
   void onDisconnect() {
     _connected = false;
     // Clear RX buffer on disconnect
-    _rxReadIdx = 0;
+    _rxReadIdx  = 0;
     _rxWriteIdx = 0;
     // Restart advertising
     if (_initialized) {
@@ -228,12 +227,12 @@ public:
       size_t nextWrite = (_rxWriteIdx + 1) % BLE_RX_BUFFER_SIZE;
       if (nextWrite != _rxReadIdx) {  // Buffer not full
         _rxBuffer[_rxWriteIdx] = data[i];
-        _rxWriteIdx = nextWrite;
+        _rxWriteIdx            = nextWrite;
       } else {
         // Buffer overflow - drop oldest data
-        _rxReadIdx = (_rxReadIdx + 1) % BLE_RX_BUFFER_SIZE;
+        _rxReadIdx             = (_rxReadIdx + 1) % BLE_RX_BUFFER_SIZE;
         _rxBuffer[_rxWriteIdx] = data[i];
-        _rxWriteIdx = nextWrite;
+        _rxWriteIdx            = nextWrite;
       }
     }
   }
@@ -277,7 +276,7 @@ void BLERxCallbacksImpl::onWrite(BLECharacteristic *pCharacteristic) {
   if (g_bleTransport) {
     std::string value = pCharacteristic->getValue();
     if (value.length() > 0) {
-      g_bleTransport->onRxData((const uint8_t*)value.data(), value.length());
+      g_bleTransport->onRxData((const uint8_t *)value.data(), value.length());
     }
   }
 }

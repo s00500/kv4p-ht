@@ -50,7 +50,7 @@ const char RADIO_MODULE_NOT_FOUND = 'x';
 const char RADIO_MODULE_FOUND     = 'f';
 char radioModuleStatus            = RADIO_MODULE_NOT_FOUND;
 
-boolean rssiOn = true; // true if RSSI is enabled
+boolean rssiOn = true;  // true if RSSI is enabled
 
 Debounce squelchDebounce(100);
 
@@ -65,21 +65,21 @@ void setMode(Mode newMode) {
       digitalWrite(hw.pins.pinPtt, HIGH);
       endI2STx();
       endI2SRx();
-    break;
+      break;
     case MODE_RX:
       _LOGI("MODE_RX");
       digitalWrite(hw.pins.pinPtt, HIGH);
       squelchDebounce.forceState(true);
       endI2STx();
       initI2SRx();
-    break;
+      break;
     case MODE_TX:
       _LOGI("MODE_TX");
       txStartTime = millis();
       digitalWrite(hw.pins.pinPtt, LOW);
       endI2SRx();
       initI2STx();
-    break;
+      break;
   }
 }
 
@@ -130,6 +130,7 @@ void setup() {
 }
 
 void doConfig(Config const &config) {
+  // Serial.println("[CONFIG] Starting radio configuration...");
   if (hw.rfModuleType == RF_SA818_UHF) {
     sa818 = sa818_uhf;
   } else {
@@ -143,22 +144,29 @@ void doConfig(Config const &config) {
   // We have 3 retries on top of that, so total wait time is up to 20 seconds.
   // This should allow the radio module to power up and respond.
   for (int i = 0; i < 3; i++) {
+    // Serial.printf("[CONFIG] Radio handshake attempt %d/3...\n", i + 1);
     esp_task_wdt_reset();
-    if (sa818.handshake()) { //Check if radio responded to handshake attempt
+    if (sa818.handshake()) {  //Check if radio responded to handshake attempt
       radioModuleStatus = RADIO_MODULE_FOUND;
+      //  Serial.println("[CONFIG] Radio module found!");
       sa818.volume(hw.volume);
       sa818.filters(false, false, false);
       break;
     }
+    // Serial.println("[CONFIG] Radio handshake failed, retrying...");
   }
   uint8_t features = (hw.features.hasHL ? FEATURE_HAS_HL : 0) | (hw.features.hasPhysPTT ? FEATURE_HAS_PHY_PTT : 0);
+  // Serial.printf("[CONFIG] Sending VERSION: ver=%d, radioStatus=%c\n", FIRMWARE_VER, radioModuleStatus);
   sendVersion(FIRMWARE_VER, radioModuleStatus, USB_BUFFER_SIZE, hw.rfModuleType, features);
+  //Serial.println("[CONFIG] VERSION sent");
   esp_task_wdt_reset();
 }
 
 void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
+  // Serial.printf("[PROTOCOL] Received command: 0x%02X, param_len: %d\n", command, param_len);
   switch (command) {
     case COMMAND_HOST_CONFIG:
+      // Serial.println("[PROTOCOL] Processing CONFIG command");
       if (param_len == sizeof(Config)) {
         Config config;
         memcpy(&config, params, sizeof(Config));
@@ -181,9 +189,9 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
         while (!sa818.group(group.bw, group.freq_tx, group.freq_rx, group.ctcss_tx, group.squelch, group.ctcss_rx));
         esp_task_wdt_reset();
         if (mode == MODE_STOPPED) {
-          setMode(MODE_RX);   
+          setMode(MODE_RX);
         }
-      } 
+      }
       break;
     case COMMAND_HOST_STOP:
       setMode(MODE_STOPPED);
@@ -212,14 +220,14 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
         }
         esp_task_wdt_reset();
       }
-      break;     
+      break;
     case COMMAND_HOST_RSSI:
       if (param_len == sizeof(RSSIState)) {
         RSSIState rssiState;
         memcpy(&rssiState, params, sizeof(RSSIState));
-        rssiState.on ? rssiOn = true : rssiOn = false;    
-      }   
-      break;                    
+        rssiState.on ? rssiOn = true : rssiOn = false;
+      }
+      break;
   }
 }
 
@@ -249,24 +257,30 @@ void transportLoop() {
   if (usbTransport.isConnected()) {
     if (activeTransport != &usbTransport) {
       activeTransport = &usbTransport;
+      // Serial.println("[TRANSPORT] Switched to USB transport");
       _LOGI("Switched to USB transport");
       // Send hello on new transport
       sendHello();
+      esp_task_wdt_reset();
     }
   }
   // Fall back to BLE if USB not connected and BLE is connected
   else if (bleTransport.isConnected()) {
     if (activeTransport != &bleTransport) {
       activeTransport = &bleTransport;
+      //Serial.println("[TRANSPORT] Switched to BLE transport - sending HELLO");
       _LOGI("Switched to BLE transport");
       // Send hello on new transport
       sendHello();
+      esp_task_wdt_reset();
+      //Serial.println("[TRANSPORT] HELLO sent");
     }
   }
   // No transport connected - keep current selection but stop radio activity
   else if (activeTransport != nullptr && !activeTransport->isConnected()) {
     // Optionally stop radio when no transport is connected
     if (mode != MODE_STOPPED) {
+      //Serial.println("[TRANSPORT] No transport connected, stopping radio");
       setMode(MODE_STOPPED);
     }
   }
@@ -282,4 +296,7 @@ void loop() {
   rxAudioLoop();
   txAudioLoop();
   rssiLoop();
+
+  // Always feed watchdog at end of loop (rxAudioLoop only feeds in MODE_RX)
+  esp_task_wdt_reset();
 }

@@ -28,7 +28,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 class USBTransport : public Transport {
 public:
-  USBTransport() : _connected(false), _initialized(false) {}
+  USBTransport() : _connected(false), _initialized(false), _lastDataTime(0) {}
 
   void begin() override {
     if (_initialized) return;
@@ -37,7 +37,8 @@ public:
     Serial.setTxBufferSize(USB_BUFFER_SIZE);
     Serial.begin(115200);
     _initialized = true;
-    _connected = true;  // Assume connected on USB
+    _connected = false;  // Start disconnected, wait for actual data
+    _lastDataTime = 0;
   }
 
   void end() override {
@@ -54,19 +55,37 @@ public:
 
   int available() override {
     if (!_initialized) return 0;
-    return Serial.available();
+    int avail = Serial.available();
+    if (avail > 0) {
+      // Data available means USB host is connected
+      _connected = true;
+      _lastDataTime = millis();
+    }
+    return avail;
   }
 
   int read() override {
     if (!_initialized) return -1;
-    return Serial.read();
+    int b = Serial.read();
+    if (b >= 0) {
+      _connected = true;
+      _lastDataTime = millis();
+    }
+    return b;
   }
 
   bool isConnected() override {
-    // USB CDC: check DTR or just assume connected if initialized
-    // On ESP32, Serial is always "connected" when initialized
-    // A more robust check would use USB CDC callbacks
-    return _initialized && Serial;
+    if (!_initialized) return false;
+
+    // If we've received data recently (within 5 seconds), consider connected
+    // This allows USB to take priority when actively in use
+    if (_connected && _lastDataTime > 0) {
+      if (millis() - _lastDataTime > 5000) {
+        // No data for 5 seconds, consider disconnected to allow BLE
+        _connected = false;
+      }
+    }
+    return _connected;
   }
 
   TransportType getType() override {
@@ -80,4 +99,5 @@ public:
 private:
   bool _connected;
   bool _initialized;
+  unsigned long _lastDataTime;
 };
