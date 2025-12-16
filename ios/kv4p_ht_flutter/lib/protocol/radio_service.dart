@@ -1,0 +1,275 @@
+import 'dart:async';
+import 'dart:typed_data';
+import 'package:kv4p_ht/ble/ble_manager.dart';
+import 'package:kv4p_ht/core/constants/protocol_constants.dart';
+import 'package:kv4p_ht/core/constants/radio_constants.dart';
+import 'package:kv4p_ht/data/models/channel_memory.dart';
+import 'package:kv4p_ht/data/models/radio_state.dart';
+import 'package:kv4p_ht/protocol/frame_parser.dart';
+import 'package:kv4p_ht/protocol/protocol_sender.dart';
+
+/// Main radio service that coordinates BLE, protocol, and radio state
+class RadioService {
+  final BleManager _bleManager;
+  late final FrameParser _frameParser;
+  late final ProtocolSender _sender;
+
+  StreamSubscription<Uint8List>? _dataSubscription;
+  StreamSubscription<BleConnectionStatus>? _connectionSubscription;
+
+  // State controllers
+  final _modeController = StreamController<RadioMode>.broadcast();
+  final _sMeterController = StreamController<int>.broadcast();
+  final _versionController = StreamController<FirmwareVersion?>.broadcast();
+  final _physPttController = StreamController<bool>.broadcast();
+  final _rxAudioController = StreamController<Uint8List>.broadcast();
+
+  // Current state
+  RadioMode _mode = RadioMode.stopped;
+  FirmwareVersion? _firmwareVersion;
+  bool _isHighPower = true;
+  int _squelch = RadioConstants.defaultSquelch;
+  int _bandwidth = RadioConstants.wideBandwidth;
+  double _currentTxFreq = RadioConstants.defaultFrequency;
+  double _currentRxFreq = RadioConstants.defaultFrequency;
+  int _ctcssTx = 0;
+  int _ctcssRx = 0;
+
+  // Handshake state
+  Completer<FirmwareVersion?>? _versionCompleter;
+  bool _receivedHello = false;
+
+  RadioService(this._bleManager) {
+    _frameParser = FrameParser(onCommand: _handleCommand);
+    _sender = ProtocolSender(_bleManager.write);
+
+    // Listen to BLE data
+    _dataSubscription = _bleManager.dataStream.listen((data) {
+      _frameParser.processBytes(data);
+    });
+
+    // Listen to connection state
+    _connectionSubscription = _bleManager.connectionState.listen((status) {
+      if (status == BleConnectionStatus.disconnected) {
+        _onDisconnected();
+      }
+    });
+  }
+
+  // ============ Streams ============
+
+  Stream<RadioMode> get modeStream => _modeController.stream;
+  Stream<int> get sMeterStream => _sMeterController.stream;
+  Stream<FirmwareVersion?> get versionStream => _versionController.stream;
+  Stream<bool> get physPttStream => _physPttController.stream;
+  Stream<Uint8List> get rxAudioStream => _rxAudioController.stream;
+
+  // ============ Getters ============
+
+  RadioMode get mode => _mode;
+  FirmwareVersion? get firmwareVersion => _firmwareVersion;
+  bool get isConnected => _bleManager.isConnected;
+  bool get isHighPower => _isHighPower;
+
+  // ============ Radio Control ============
+
+  /// Initialize radio connection after BLE connect
+  /// Performs handshake: wait for HELLO, send CONFIG, wait for VERSION
+  Future<FirmwareVersion?> initialize({bool isHighPower = true}) async {
+    if (!_bleManager.isConnected) {
+      return null;
+    }
+
+    _isHighPower = isHighPower;
+    _receivedHello = false;
+    _versionCompleter = Completer<FirmwareVersion?>();
+
+    // Wait for HELLO (ESP32 sends this on connect)
+    // Timeout after 2 seconds if no HELLO
+    await Future.delayed(const Duration(seconds: 2));
+
+    if (!_receivedHello) {
+      // Try anyway - some firmware versions don't send HELLO
+    }
+
+    // Send STOP then CONFIG
+    await _sender.stop();
+    await Future.delayed(const Duration(milliseconds: 100));
+    await _sender.sendConfig(isHighPower);
+
+    // Wait for VERSION response (timeout 60 seconds for radio init)
+    try {
+      final version = await _versionCompleter!.future
+          .timeout(const Duration(seconds: 60));
+      return version;
+    } on TimeoutException {
+      return null;
+    }
+  }
+
+  /// Tune to a specific frequency
+  Future<void> tuneToFrequency(
+    double frequency, {
+    int? ctcssTx,
+    int? ctcssRx,
+    int? squelch,
+    int? bandwidth,
+  }) async {
+    _currentTxFreq = frequency;
+    _currentRxFreq = frequency;
+    _ctcssTx = ctcssTx ?? _ctcssTx;
+    _ctcssRx = ctcssRx ?? _ctcssRx;
+    _squelch = squelch ?? _squelch;
+    _bandwidth = bandwidth ?? _bandwidth;
+
+    await _sendCurrentGroup();
+    _setMode(RadioMode.rx);
+  }
+
+  /// Tune to a channel memory
+  Future<void> tuneToMemory(ChannelMemory memory, {int? squelch}) async {
+    _currentTxFreq = memory.txFrequency;
+    _currentRxFreq = memory.rxFrequency;
+    _ctcssTx = CtcssTones.indexFromTone(memory.txTone);
+    _ctcssRx = CtcssTones.indexFromTone(memory.rxTone);
+    _squelch = squelch ?? _squelch;
+
+    await _sendCurrentGroup();
+    _setMode(RadioMode.rx);
+  }
+
+  /// Start PTT (transmit)
+  Future<void> startPtt() async {
+    if (_mode != RadioMode.rx) return;
+
+    await _sender.pttDown();
+    _setMode(RadioMode.tx);
+  }
+
+  /// Stop PTT (receive)
+  Future<void> stopPtt() async {
+    if (_mode != RadioMode.tx) return;
+
+    await _sender.pttUp();
+    _setMode(RadioMode.rx);
+  }
+
+  /// Send TX audio data (Opus encoded)
+  Future<void> sendTxAudio(Uint8List opusData) async {
+    if (_mode != RadioMode.tx) return;
+    await _sender.sendTxAudio(opusData);
+  }
+
+  /// Set high/low power
+  Future<void> setHighPower(bool isHigh) async {
+    _isHighPower = isHigh;
+    if (_firmwareVersion?.hasHighLow == true) {
+      await _sender.sendHighLow(isHigh);
+    }
+  }
+
+  /// Set audio filters
+  Future<void> setFilters({
+    bool preEmphasis = false,
+    bool highPass = false,
+    bool lowPass = false,
+  }) async {
+    await _sender.sendFilters(
+      preEmphasis: preEmphasis,
+      highPass: highPass,
+      lowPass: lowPass,
+    );
+  }
+
+  /// Enable/disable S-meter reports
+  Future<void> enableSMeter(bool enable) async {
+    await _sender.sendRssiEnable(enable);
+  }
+
+  /// Stop radio operations
+  Future<void> stop() async {
+    await _sender.stop();
+    _setMode(RadioMode.stopped);
+  }
+
+  // ============ Private Methods ============
+
+  Future<void> _sendCurrentGroup() async {
+    final group = RadioGroup(
+      bandwidth: _bandwidth,
+      txFreq: _currentTxFreq,
+      rxFreq: _currentRxFreq,
+      ctcssTx: _ctcssTx,
+      squelch: _squelch,
+      ctcssRx: _ctcssRx,
+    );
+    await _sender.sendGroup(group);
+  }
+
+  void _handleCommand(ReceiveCommand command, Uint8List params) {
+    switch (command) {
+      case ReceiveCommand.hello:
+        _receivedHello = true;
+        break;
+
+      case ReceiveCommand.version:
+        try {
+          _firmwareVersion = FirmwareVersion.fromBytes(params);
+          _versionController.add(_firmwareVersion);
+          _versionCompleter?.complete(_firmwareVersion);
+        } catch (e) {
+          _versionCompleter?.complete(null);
+        }
+        break;
+
+      case ReceiveCommand.sMeterReport:
+        if (params.isNotEmpty) {
+          _sMeterController.add(params[0]);
+        }
+        break;
+
+      case ReceiveCommand.physPttDown:
+        _physPttController.add(true);
+        break;
+
+      case ReceiveCommand.physPttUp:
+        _physPttController.add(false);
+        break;
+
+      case ReceiveCommand.rxAudio:
+        _rxAudioController.add(params);
+        break;
+
+      case ReceiveCommand.windowUpdate:
+        // Flow control - could implement if needed
+        break;
+
+      default:
+        // Debug messages, etc.
+        break;
+    }
+  }
+
+  void _setMode(RadioMode mode) {
+    _mode = mode;
+    _modeController.add(mode);
+  }
+
+  void _onDisconnected() {
+    _frameParser.reset();
+    _setMode(RadioMode.stopped);
+    _firmwareVersion = null;
+    _versionController.add(null);
+  }
+
+  /// Dispose resources
+  void dispose() {
+    _dataSubscription?.cancel();
+    _connectionSubscription?.cancel();
+    _modeController.close();
+    _sMeterController.close();
+    _versionController.close();
+    _physPttController.close();
+    _rxAudioController.close();
+  }
+}
