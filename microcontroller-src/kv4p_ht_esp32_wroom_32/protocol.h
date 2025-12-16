@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <Arduino.h>
 #include "globals.h"
 #include "debug.h"
+#include "transport.h"
 
 // Delimeter must also match Android app
 const uint8_t COMMAND_DELIMITER[] = {0xDE, 0xAD, 0xBE, 0xEF};
@@ -121,24 +122,27 @@ struct [[gnu::packed]] RSSIState {
 REQUIRE_TRIVIALLY_COPYABLE(RSSIState);
 
 /**
- * Send a command with params
- * Format: [DELIMITER(8 bytes)] [CMD(1 byte)] [paramLen(1 byte)] [param data(N bytes)]
+ * Send a command with params via active transport
+ * Format: [DELIMITER(4 bytes)] [CMD(1 byte)] [paramLen(2 bytes)] [param data(N bytes)]
  */
 void __sendCmdToHost(SndCommand cmd, const uint8_t *params, size_t paramsLen) {
-  // Safety check: limit paramsLen to 255 for 1-byte length
+  if (activeTransport == nullptr || !activeTransport->isConnected()) {
+    return;  // No active transport
+  }
+  // Safety check: limit paramsLen to PROTO_MTU
   if (paramsLen > PROTO_MTU) {
-    paramsLen = PROTO_MTU;  // or handle differently (split, or error, etc.)
+    paramsLen = PROTO_MTU;
   }
   // 1. Leading delimiter
-  Serial.write(COMMAND_DELIMITER, DELIMITER_LENGTH);
+  activeTransport->write(COMMAND_DELIMITER, DELIMITER_LENGTH);
   // 2. Command byte
-  Serial.write((uint8_t*) &cmd, 1);
-  // 3. Parameter length
+  activeTransport->write((uint8_t*) &cmd, 1);
+  // 3. Parameter length (2 bytes, little-endian)
   uint16_t len = paramsLen;
-  Serial.write((uint8_t*) &len, sizeof(len));
+  activeTransport->write((uint8_t*) &len, sizeof(len));
   // 4. Parameter bytes
   if (paramsLen > 0) {
-    Serial.write(params, paramsLen);
+    activeTransport->write(params, paramsLen);
   }
 }
 
@@ -187,20 +191,20 @@ typedef void (*CommandCallback)(RcvCommand command, uint8_t *params, size_t para
 
 class FrameParser {
 public:
-  FrameParser(Stream &serial, CommandCallback callback) 
-    : _serial(serial), _callback(callback), _matchedDelimiterTokens(0),
+  FrameParser(CommandCallback callback)
+    : _callback(callback), _matchedDelimiterTokens(0),
       _command(COMMAND_RCV_UNKNOWN), _commandParamLen(0), _paramIndex(0) {}
 
   void loop() {
-    while (_serial.available() > 0) {
-      uint8_t b = _serial.read();
+    if (activeTransport == nullptr) return;
+    while (activeTransport->available() > 0) {
+      uint8_t b = activeTransport->read();
       if (processByte(b)) {
         return;
       }
     }
   }
 private:
-  Stream &_serial;
   CommandCallback _callback;
   uint8_t _matchedDelimiterTokens;
   RcvCommand _command;
@@ -256,8 +260,8 @@ private:
 void handleCommands(RcvCommand command, uint8_t *params, size_t param_len);
 
 // Create an instance of FrameParser and associate it with the handleCommands function
-// The FrameParser object uses the Serial interface and the handleCommands function for processing commands.
-FrameParser parser(Serial, &handleCommands);
+// The FrameParser uses the activeTransport pointer and the handleCommands function for processing commands.
+FrameParser parser(&handleCommands);
 
 void inline protocolLoop() {
   parser.loop();

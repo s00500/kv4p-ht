@@ -22,6 +22,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "globals.h"
 #include "debug.h"
 #include "led.h"
+#include "transport.h"
+#include "transport_usb.h"
+#include "transport_ble.h"
 #include "protocol.h"
 #include "rxAudio.h"
 #include "txAudio.h"
@@ -29,10 +32,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "utils.h"
 #include "board.h"
 
-const uint16_t FIRMWARE_VER = 15;
+const uint16_t FIRMWARE_VER = 16;  // Bumped for BLE support
 
 const uint32_t RSSI_REPORT_INTERVAL_MS = 100;
-const uint16_t USB_BUFFER_SIZE = 1024*2;
+
+// Transport instances
+USBTransport usbTransport;
+BLETransport bleTransport;
+Transport *activeTransport = nullptr;  // Global pointer used by protocol.h
 
 DRA818 sa818_vhf(&Serial2, SA818_VHF);
 DRA818 sa818_uhf(&Serial2, SA818_UHF);
@@ -78,17 +85,23 @@ void setMode(Mode newMode) {
 
 void setup() {
   boardSetup();
-  // Communication with Android via USB cable
-  Serial.setRxBufferSize(USB_BUFFER_SIZE);
-  Serial.setTxBufferSize(USB_BUFFER_SIZE);
-  Serial.begin(115200);
+
+  // Initialize USB transport first (handles Serial setup)
+  usbTransport.begin();
+  activeTransport = &usbTransport;  // Default to USB
+
   Serial.println();
   Serial.println("===== kv4p serial output =====");
   Serial.println("This port will emit binary data using the kv4p protocol.");
-  Serial.println("You will see watchdog resets — this is expected behavior.");
+  Serial.println("You will see watchdog resets - this is expected behavior.");
   Serial.println("Use `logcat` or a kv4p decoder to view readable logs.");
   Serial.println("More info: https://github.com/VanceVagell/kv4p-ht/blob/main/microcontroller-src/kv4p_ht_esp32_wroom_32/readme.md");
+  Serial.println("BLE support enabled - device name: KV4P-HT");
   Serial.println("==============================");
+
+  // Initialize BLE transport (starts advertising)
+  bleTransport.begin();
+
   // Configure watch dog timer (WDT), which will reset the system if it gets stuck somehow.
   esp_task_wdt_init(10, true);  // Reboot if locked up for a bit
   esp_task_wdt_add(NULL);       // Add the current task to WDT watch
@@ -230,11 +243,41 @@ void rssiLoop() {
   }
 }
 
+// Handle transport switching (USB takes priority over BLE)
+void transportLoop() {
+  // USB takes priority when connected
+  if (usbTransport.isConnected()) {
+    if (activeTransport != &usbTransport) {
+      activeTransport = &usbTransport;
+      _LOGI("Switched to USB transport");
+      // Send hello on new transport
+      sendHello();
+    }
+  }
+  // Fall back to BLE if USB not connected and BLE is connected
+  else if (bleTransport.isConnected()) {
+    if (activeTransport != &bleTransport) {
+      activeTransport = &bleTransport;
+      _LOGI("Switched to BLE transport");
+      // Send hello on new transport
+      sendHello();
+    }
+  }
+  // No transport connected - keep current selection but stop radio activity
+  else if (activeTransport != nullptr && !activeTransport->isConnected()) {
+    // Optionally stop radio when no transport is connected
+    if (mode != MODE_STOPPED) {
+      setMode(MODE_STOPPED);
+    }
+  }
+}
+
 void loop() {
   squelched = squelchDebounce.debounce((digitalRead(hw.pins.pinSq) == HIGH));
   debugLoop();
   ledLoop();
   buttonsLoop();
+  transportLoop();  // Check for transport changes
   protocolLoop();
   rxAudioLoop();
   txAudioLoop();
