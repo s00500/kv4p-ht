@@ -80,14 +80,18 @@ class BleManager {
   }
 
   Future<void> _onConnected(String deviceId) async {
+    print('[BLE] _onConnected called for device: $deviceId');
     try {
       // Request high MTU for better throughput
+      print('[BLE] Requesting MTU ${BleConstants.defaultMtu}...');
       _mtu = await _ble.requestMtu(
         deviceId: deviceId,
         mtu: BleConstants.defaultMtu,
       );
+      print('[BLE] MTU negotiated: $_mtu');
 
       // Set up characteristics
+      print('[BLE] Setting up characteristics...');
       _rxCharacteristic = QualifiedCharacteristic(
         serviceId: Uuid.parse(BleConstants.serviceUuid),
         characteristicId: Uuid.parse(BleConstants.rxCharUuid),
@@ -101,19 +105,24 @@ class BleManager {
       );
 
       // Subscribe to notifications from ESP32
+      print('[BLE] Subscribing to TX notifications...');
       _notificationSubscription?.cancel();
       _notificationSubscription =
           _ble.subscribeToCharacteristic(_txCharacteristic!).listen(
         (data) {
+          print('[BLE] Received ${data.length} bytes: ${data.take(20).toList()}...');
           _dataController.add(Uint8List.fromList(data));
         },
         onError: (error) {
-          // Handle notification errors
+          print('[BLE] Notification error: $error');
         },
       );
+      print('[BLE] Notification subscription set up');
 
       _updateStatus(BleConnectionStatus.connected);
+      print('[BLE] Connection complete!');
     } catch (e) {
+      print('[BLE] _onConnected error: $e');
       _updateStatus(BleConnectionStatus.error);
       await disconnect();
     }

@@ -44,7 +44,9 @@ class ProtocolSender {
   /// Send a command with optional parameters
   Future<void> sendCommand(SendCommand command, [Uint8List? params]) async {
     final frame = _buildFrame(command, params);
+    print('[SENDER] Sending ${command.name} (0x${command.value.toRadixString(16)}), frame: ${frame.length} bytes');
     await _write(frame);
+    print('[SENDER] ${command.name} sent');
   }
 
   // ============ Convenience methods ============

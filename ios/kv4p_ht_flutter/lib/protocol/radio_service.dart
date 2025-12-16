@@ -76,7 +76,9 @@ class RadioService {
   /// Initialize radio connection after BLE connect
   /// Performs handshake: wait for HELLO, send CONFIG, wait for VERSION
   Future<FirmwareVersion?> initialize({bool isHighPower = true}) async {
+    print('[RADIO] Initialize called, isConnected: ${_bleManager.isConnected}');
     if (!_bleManager.isConnected) {
+      print('[RADIO] Not connected, returning null');
       return null;
     }
 
@@ -86,23 +88,31 @@ class RadioService {
 
     // Wait for HELLO (ESP32 sends this on connect)
     // Timeout after 2 seconds if no HELLO
+    print('[RADIO] Waiting 2s for HELLO...');
     await Future.delayed(const Duration(seconds: 2));
 
+    print('[RADIO] receivedHello: $_receivedHello');
     if (!_receivedHello) {
       // Try anyway - some firmware versions don't send HELLO
+      print('[RADIO] No HELLO received, continuing anyway');
     }
 
     // Send STOP then CONFIG
+    print('[RADIO] Sending STOP command');
     await _sender.stop();
     await Future.delayed(const Duration(milliseconds: 100));
+    print('[RADIO] Sending CONFIG command (isHighPower: $isHighPower)');
     await _sender.sendConfig(isHighPower);
 
     // Wait for VERSION response (timeout 60 seconds for radio init)
+    print('[RADIO] Waiting for VERSION response (60s timeout)...');
     try {
       final version = await _versionCompleter!.future
           .timeout(const Duration(seconds: 60));
+      print('[RADIO] VERSION received: $version');
       return version;
     } on TimeoutException {
+      print('[RADIO] VERSION timeout!');
       return null;
     }
   }
@@ -207,17 +217,22 @@ class RadioService {
   }
 
   void _handleCommand(ReceiveCommand command, Uint8List params) {
+    print('[RADIO] _handleCommand: ${command.name}, params.length: ${params.length}');
     switch (command) {
       case ReceiveCommand.hello:
+        print('[RADIO] HELLO received!');
         _receivedHello = true;
         break;
 
       case ReceiveCommand.version:
+        print('[RADIO] VERSION received, parsing...');
         try {
           _firmwareVersion = FirmwareVersion.fromBytes(params);
+          print('[RADIO] VERSION parsed: $_firmwareVersion');
           _versionController.add(_firmwareVersion);
           _versionCompleter?.complete(_firmwareVersion);
         } catch (e) {
+          print('[RADIO] VERSION parse error: $e');
           _versionCompleter?.complete(null);
         }
         break;

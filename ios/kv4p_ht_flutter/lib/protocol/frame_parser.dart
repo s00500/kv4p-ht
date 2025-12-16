@@ -76,9 +76,12 @@ class FrameParser {
 
   void _executeCommand() {
     final cmd = ReceiveCommand.fromValue(_command);
+    print('[PARSER] Executing command: $_command (${cmd?.name ?? "unknown"}), paramLen: $_commandParamLen');
     if (cmd != null) {
       final params = Uint8List.sublistView(_commandParams, 0, _commandParamLen);
       onCommand(cmd, Uint8List.fromList(params));
+    } else {
+      print('[PARSER] Unknown command value: $_command');
     }
   }
 

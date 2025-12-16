@@ -36,8 +36,10 @@ class FirmwareVersion {
   });
 
   factory FirmwareVersion.fromBytes(List<int> bytes) {
-    if (bytes.length < 13) {
-      throw ArgumentError('VERSION response must be at least 13 bytes');
+    // Version struct: ver(2) + radioStatus(1) + windowSize(4) + rfModuleType(4) + features(1) = 12 bytes
+    // We only parse the first 9 bytes
+    if (bytes.length < 9) {
+      throw ArgumentError('VERSION response must be at least 9 bytes, got ${bytes.length}');
     }
 
     // Parse little-endian values
