@@ -65,7 +65,7 @@ class AudioService {
   // Frame arrival timing diagnostics
   DateTime? _lastFrameTime;
   int _maxFrameGapMs = 0;
-  int _lateFrames = 0;  // Count gaps > 30ms (1.5x expected 20ms)
+  int _lateFrames = 0;  // Count gaps > 60ms (1.5x expected 40ms)
 
   final _audioStreamController = StreamController<Uint8List>.broadcast();
   final _statsController = StreamController<AudioStats>.broadcast();
@@ -286,7 +286,7 @@ class AudioService {
     if (_lastFrameTime != null) {
       final gapMs = now.difference(_lastFrameTime!).inMilliseconds;
       if (gapMs > _maxFrameGapMs) _maxFrameGapMs = gapMs;
-      if (gapMs > 30) _lateFrames++;  // Expected 20ms, flag if > 30ms
+      if (gapMs > 60) _lateFrames++;  // Expected 40ms, flag if > 60ms
     }
     _lastFrameTime = now;
 
@@ -300,9 +300,9 @@ class AudioService {
       final pcm = _codec!.decode(opusData);
       _framesDecoded++;
 
-      // Sanity check: expected 960 samples for 20ms @ 48kHz
-      if (pcm.length != 960) {
-        print('[AUDIO] WARNING: Unexpected PCM length: ${pcm.length} (expected 960)');
+      // Sanity check: expected 1920 samples for 40ms @ 48kHz
+      if (pcm.length != 1920) {
+        print('[AUDIO] WARNING: Unexpected PCM length: ${pcm.length} (expected 1920)');
       }
 
       // Log first few frames and occasional samples for debugging
