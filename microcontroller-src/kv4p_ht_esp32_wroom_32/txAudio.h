@@ -75,8 +75,7 @@ void endI2STx() {
     Serial.println("[TX] Ending TX audio streams...");
     // Set pin to INPUT before stopping I2S to avoid end-of-TX click.
     pinMode(hw.pins.pinAudioOut, INPUT);
-    txOut.end();
-    txDec.end();  // Explicitly end decoder to reset state
+    txOut.end();  // This also ends the decoder internally
     out.end();
     Serial.printf("[TX] TX audio ended, free heap: %d\n", ESP.getFreeHeap());
   }
