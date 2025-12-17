@@ -77,10 +77,16 @@ Boost mute(0.0);
 Boost gain(16.0);
 DCOffsetRemover dcOffsetRemover(DECAY_TIME, AUDIO_SAMPLE_RATE);
 
-// No-op for compatibility - codec init happens in initI2SRx
+// Configure encoder settings (actual init happens via rxOut.begin)
 void initRxCodec() {
-  // Intentionally empty - using original init pattern in initI2SRx
-  Serial.printf("[RX] initRxCodec called (no-op), free heap: %d\n", ESP.getFreeHeap());
+  Serial.printf("[RX] initRxCodec called, free heap: %d\n", ESP.getFreeHeap());
+  // Just configure - don't call begin() here, let EncodedAudioStream handle it
+  rxEnc.setAudioInfo(rxInfo);
+  auto &encoderConfig = rxEnc.config();
+  encoderConfig.application = OPUS_APPLICATION_AUDIO;
+  encoderConfig.frame_sizes_ms_x2 = OPUS_FRAMESIZE_40_MS;
+  encoderConfig.vbr = 1;
+  encoderConfig.max_bandwidth = OPUS_BANDWIDTH_NARROWBAND;
 }
 
 inline void injectADCBias() {
@@ -111,16 +117,6 @@ void initI2SRx() {
   in.begin(config);
   Serial.println("[RX] Analog input started");
 
-  // Configure encoder (but don't begin - let EncodedAudioStream handle that)
-  Serial.printf("[RX] Configuring encoder, free heap: %d\n", ESP.getFreeHeap());
-  rxEnc.setAudioInfo(rxInfo);
-  auto &encoderConfig = rxEnc.config();
-  encoderConfig.application = OPUS_APPLICATION_AUDIO;
-  encoderConfig.frame_sizes_ms_x2 = OPUS_FRAMESIZE_40_MS;
-  encoderConfig.vbr = 1;
-  encoderConfig.max_bandwidth = OPUS_BANDWIDTH_NARROWBAND;
-  Serial.printf("[RX] Encoder configured, free heap: %d\n", ESP.getFreeHeap());
-
   // Effects
   Serial.println("[RX] Setting up effects...");
   effects.clear();
@@ -130,23 +126,29 @@ void initI2SRx() {
   effects.begin(rxInfo);
   Serial.println("[RX] Effects started");
 
-  // Open encoded output stream
-  Serial.println("[RX] Starting encoded output stream...");
-  rxOut.begin(rxInfo);
+  // Only initialize rxOut once (encoder stays alive between mode switches)
+  if (!rxStreamConfigured) {
+    // Configure encoder settings before first rxOut.begin()
+    initRxCodec();
+    Serial.println("[RX] Starting encoded output stream (first time)...");
+    rxOut.begin(rxInfo);
+    rxStreamConfigured = true;
+  } else {
+    Serial.println("[RX] Encoded output stream already configured");
+  }
   Serial.printf("[RX] initI2SRx complete, free heap: %d\n", ESP.getFreeHeap());
-
-  rxStreamConfigured = true;
 }
 
 void endI2SRx() {
   if (rxStreamConfigured) {
-    Serial.println("[RX] Ending RX audio streams...");
-    rxOut.end();  // This also ends the encoder internally
+    Serial.println("[RX] Pausing RX audio (keeping encoder alive)...");
+    // Don't end rxOut - keep encoder allocated to avoid fragmentation
+    // Just stop the input and effects
     effects.end();
     in.end();
-    Serial.printf("[RX] RX audio ended, free heap: %d\n", ESP.getFreeHeap());
+    Serial.printf("[RX] RX audio paused, free heap: %d\n", ESP.getFreeHeap());
   }
-  rxStreamConfigured = false;
+  // Note: rxStreamConfigured stays true so we don't reinit rxOut
 }
 
 void rxAudioLoop() {

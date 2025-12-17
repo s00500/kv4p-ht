@@ -35,10 +35,13 @@ EncodedAudioStream txOut(&out, &txDec);
 uint32_t txStartTime = -1;
 const uint16_t RUNAWAY_TX_SEC = 200;
 
-// No-op for compatibility - codec init happens in initI2STx
+// Configure decoder settings (actual init happens via txOut.begin)
 void initTxCodec() {
-  // Intentionally empty - using original init pattern in initI2STx
-  Serial.printf("[TX] initTxCodec called (no-op), free heap: %d\n", ESP.getFreeHeap());
+  Serial.printf("[TX] initTxCodec called, free heap: %d\n", ESP.getFreeHeap());
+  // Just configure - don't call begin() here, let EncodedAudioStream handle it
+  txDec.setAudioInfo(txInfo);
+  auto &decoderConfig = txDec.config();
+  decoderConfig.max_buffer_write_size = PROTO_MTU;
 }
 
 void initI2STx() {
@@ -54,32 +57,32 @@ void initI2STx() {
   out.begin(config);
   Serial.println("[TX] I2S output started");
 
-  // Configure decoder (but don't begin - let EncodedAudioStream handle that)
-  Serial.printf("[TX] Configuring decoder, free heap: %d\n", ESP.getFreeHeap());
-  txDec.setAudioInfo(txInfo);
-  auto &decoderConfig = txDec.config();
-  decoderConfig.max_buffer_write_size = PROTO_MTU;
-  Serial.printf("[TX] Decoder configured, free heap: %d\n", ESP.getFreeHeap());
-
-  // Open encoded input stream
-  Serial.println("[TX] Starting encoded input stream...");
-  txOut.begin(txInfo);
+  // Only initialize txOut once (decoder stays alive between mode switches)
+  if (!txStreamConfigured) {
+    // Configure decoder settings before first txOut.begin()
+    initTxCodec();
+    Serial.println("[TX] Starting encoded input stream (first time)...");
+    txOut.begin(txInfo);
+    txStreamConfigured = true;
+  } else {
+    Serial.println("[TX] Encoded input stream already configured");
+  }
 
   i2s_zero_dma_buffer(I2S_NUM_0);
   Serial.printf("[TX] initI2STx complete, free heap: %d\n", ESP.getFreeHeap());
-  txStreamConfigured = true;
 }
 
 void endI2STx() {
   if (txStreamConfigured) {
-    Serial.println("[TX] Ending TX audio streams...");
+    Serial.println("[TX] Pausing TX audio (keeping decoder alive)...");
     // Set pin to INPUT before stopping I2S to avoid end-of-TX click.
     pinMode(hw.pins.pinAudioOut, INPUT);
-    txOut.end();  // This also ends the decoder internally
+    // Don't end txOut - keep decoder allocated to avoid fragmentation
+    // Just stop the I2S output
     out.end();
-    Serial.printf("[TX] TX audio ended, free heap: %d\n", ESP.getFreeHeap());
+    Serial.printf("[TX] TX audio paused, free heap: %d\n", ESP.getFreeHeap());
   }
-  txStreamConfigured = false;
+  // Note: txStreamConfigured stays true so we don't reinit txOut
 }
 
 void processTxAudio(uint8_t *src, size_t len) {
