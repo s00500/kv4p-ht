@@ -1,13 +1,13 @@
 /// Audio constants for KV4P-HT
-/// Based on Opus configuration in Android app
+/// 8kHz sample rate for voice/radio (telephone quality, lower BLE bandwidth)
 class AudioConstants {
   AudioConstants._();
 
   /// Sample rate for Opus codec (Hz)
-  static const int sampleRate = 48000;
+  static const int sampleRate = 8000;
 
-  /// Opus frame size in samples (40ms at 48kHz)
-  static const int opusFrameSize = 1920;
+  /// Opus frame size in samples (40ms at 8kHz)
+  static const int opusFrameSize = 320;
 
   /// Number of audio channels (mono)
   static const int channels = 1;

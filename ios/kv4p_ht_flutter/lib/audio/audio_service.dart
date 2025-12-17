@@ -148,15 +148,15 @@ class AudioService {
     print('[AudioService] Starting player stream...');
 
     try {
-      // Use large buffer for smoother playback
-      // 48kHz * 1 channel * 2 bytes * 1.0s = 96000 bytes for 1 second buffer
+      // Use buffer for smoother playback
+      // 8kHz * 1 channel * 2 bytes * 1.0s = 16000 bytes for 1 second buffer
       // This provides enough headroom to absorb BLE timing variations
       await _player.startPlayerFromStream(
         codec: Codec.pcm16,
         sampleRate: AudioConstants.sampleRate,
         numChannels: AudioConstants.channels,
         interleaved: true,
-        bufferSize: 96000,
+        bufferSize: 16000,
       );
 
       // Pre-fill the player buffer with queued frames before marking as playing
@@ -300,9 +300,9 @@ class AudioService {
       final pcm = _codec!.decode(opusData);
       _framesDecoded++;
 
-      // Sanity check: expected 1920 samples for 40ms @ 48kHz
-      if (pcm.length != 1920) {
-        print('[AUDIO] WARNING: Unexpected PCM length: ${pcm.length} (expected 1920)');
+      // Sanity check: expected 320 samples for 40ms @ 8kHz
+      if (pcm.length != 320) {
+        print('[AUDIO] WARNING: Unexpected PCM length: ${pcm.length} (expected 320)');
       }
 
       // Log first few frames and occasional samples for debugging

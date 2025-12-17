@@ -83,9 +83,11 @@ void initRxCodec() {
   // Just configure - don't call begin() here, let EncodedAudioStream handle it
   rxEnc.setAudioInfo(rxInfo);
   auto &encoderConfig = rxEnc.config();
-  encoderConfig.application = OPUS_APPLICATION_AUDIO;  // VOIP causes alignment issues on ESP32
-  encoderConfig.frame_sizes_ms_x2 = OPUS_FRAMESIZE_40_MS;  // 40ms (20ms causes alignment crash)
-  encoderConfig.vbr = 1;
+  // Use restricted low delay mode - avoids SILK pitch analysis that causes alignment crash
+  encoderConfig.application = OPUS_APPLICATION_RESTRICTED_LOWDELAY;
+  encoderConfig.frame_sizes_ms_x2 = OPUS_FRAMESIZE_40_MS;
+  encoderConfig.bitrate = 12000;  // 12 kbps fixed bitrate
+  encoderConfig.vbr = 0;  // Disable VBR
   encoderConfig.max_bandwidth = OPUS_BANDWIDTH_NARROWBAND;
 }
 
