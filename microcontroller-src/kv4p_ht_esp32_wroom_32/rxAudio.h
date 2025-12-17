@@ -140,9 +140,12 @@ void initI2SRx() {
 
 void endI2SRx() {
   if (rxStreamConfigured) {
+    Serial.println("[RX] Ending RX audio streams...");
     rxOut.end();
+    rxEnc.end();  // Explicitly end encoder to reset state
     effects.end();
     in.end();
+    Serial.printf("[RX] RX audio ended, free heap: %d\n", ESP.getFreeHeap());
   }
   rxStreamConfigured = false;
 }
