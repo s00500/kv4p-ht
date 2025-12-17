@@ -1,5 +1,8 @@
+import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:kv4p_ht/audio/audio_service.dart';
 import 'package:kv4p_ht/core/constants/radio_constants.dart';
 import 'package:kv4p_ht/data/datasources/local/database.dart' as db;
 import 'package:kv4p_ht/data/models/channel_memory.dart';
@@ -29,12 +32,26 @@ class VoiceScreen extends ConsumerStatefulWidget {
 
 class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   int? _activeMemoryId;
+  StreamSubscription<Uint8List>? _audioSubscription;
+  late AudioService _audioService;
 
   @override
   void initState() {
     super.initState();
+    _audioService = ref.read(audioServiceProvider);
+    _initAudio();
     // Set initial frequency
     _tuneToDefaultFrequency();
+  }
+
+  Future<void> _initAudio() async {
+    await _audioService.initialize();
+
+    // Subscribe to RX audio from radio
+    final radioService = ref.read(radioServiceProvider);
+    _audioSubscription = radioService.rxAudioStream.listen((opusData) {
+      _audioService.playOpusAudio(opusData);
+    });
   }
 
   Future<void> _tuneToDefaultFrequency() async {
@@ -135,9 +152,17 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   }
 
   Future<void> _disconnect() async {
+    await _audioSubscription?.cancel();
+    await _audioService.stopPlayback();
     final bleManager = ref.read(bleManagerProvider);
     await bleManager.disconnect();
     widget.onDisconnect();
+  }
+
+  @override
+  void dispose() {
+    _audioSubscription?.cancel();
+    super.dispose();
   }
 
   @override

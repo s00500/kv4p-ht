@@ -1,15 +1,19 @@
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:audio_session/audio_session.dart';
+import 'package:flutter_sound/flutter_sound.dart';
+import 'package:opus_flutter/opus_flutter.dart' as opus_flutter;
+import 'package:opus_dart/opus_dart.dart' as opus_dart;
 import 'package:kv4p_ht/core/constants/audio_constants.dart';
 
 /// Audio service for capturing microphone and playing speaker audio
-/// Note: Full Opus codec integration requires native platform code.
-/// This is a placeholder that sets up the audio session.
 class AudioService {
   bool _isInitialized = false;
   bool _isRecording = false;
   bool _isPlaying = false;
+
+  final FlutterSoundPlayer _player = FlutterSoundPlayer();
+  OpusCodec? _codec;
 
   final _audioStreamController = StreamController<Uint8List>.broadcast();
 
@@ -41,6 +45,16 @@ class AudioService {
 
     await session.setActive(true);
 
+    // Initialize Opus library
+    opus_dart.initOpus(await opus_flutter.load());
+
+    // Initialize Opus codec
+    _codec = OpusCodec();
+    _codec!.initialize();
+
+    // Initialize player
+    await _player.openPlayer();
+
     _isInitialized = true;
   }
 
@@ -66,20 +80,51 @@ class AudioService {
     // TODO: Stop actual audio recording
   }
 
-  /// Start playing audio
-  /// TODO: Implement with proper audio playback library
+  /// Start playing audio stream
   Future<void> startPlayback() async {
     if (!_isInitialized || _isPlaying) return;
-    _isPlaying = true;
 
-    // TODO: Start actual audio playback
+    // Start player stream for low-latency PCM playback
+    await _player.startPlayerFromStream(
+      codec: Codec.pcm16,
+      sampleRate: AudioConstants.sampleRate,
+      numChannels: AudioConstants.channels,
+      interleaved: true,
+      bufferSize: 1024,
+    );
+
+    _isPlaying = true;
   }
 
-  /// Play PCM audio data (decoded from Opus)
+  /// Play Opus audio data (decode and output)
+  Future<void> playOpusAudio(Uint8List opusData) async {
+    if (!_isInitialized || _codec == null) return;
+
+    // Auto-start playback if not already playing
+    if (!_isPlaying) {
+      await startPlayback();
+    }
+
+    try {
+      // Decode Opus to PCM Int16
+      final pcm = _codec!.decode(opusData);
+
+      // Convert Int16List to Uint8List (little-endian bytes)
+      final bytes = Uint8List.view(pcm.buffer, pcm.offsetInBytes, pcm.lengthInBytes);
+
+      // Feed to player stream
+      await _player.feedUint8FromStream(bytes);
+    } catch (e) {
+      print('[AudioService] Error playing Opus audio: $e');
+    }
+  }
+
+  /// Play PCM audio data directly
   Future<void> playAudio(Uint8List pcmData) async {
     if (!_isPlaying) return;
 
-    // TODO: Queue PCM data for playback
+    // Feed to player stream
+    await _player.feedUint8FromStream(pcmData);
   }
 
   /// Stop playing audio
@@ -87,66 +132,78 @@ class AudioService {
     if (!_isPlaying) return;
     _isPlaying = false;
 
-    // TODO: Stop actual audio playback
+    await _player.stopPlayer();
   }
 
   /// Dispose resources
   Future<void> dispose() async {
     await stopRecording();
     await stopPlayback();
+    await _player.closePlayer();
     await _audioStreamController.close();
+    _codec?.dispose();
+    _codec = null;
     _isInitialized = false;
   }
 }
 
-/// Placeholder Opus codec wrapper
-/// TODO: Integrate actual Opus codec via native platform code or FFI
-///
-/// Options for Opus integration:
-/// 1. opus_flutter package (if available)
-/// 2. FFI bindings to native Opus library
-/// 3. Platform channel to native Swift/Kotlin code
-/// 4. WebAssembly Opus (for web support)
+/// Opus codec wrapper using opus_dart
 class OpusCodec {
+  opus_dart.SimpleOpusDecoder? _decoder;
+  opus_dart.SimpleOpusEncoder? _encoder;
   bool _isInitialized = false;
 
   static const int sampleRate = AudioConstants.sampleRate;
-  static const int frameSize = AudioConstants.opusFrameSize;
   static const int channels = AudioConstants.channels;
 
   /// Initialize Opus encoder and decoder
   void initialize() {
+    if (_isInitialized) return;
+
+    _decoder = opus_dart.SimpleOpusDecoder(
+      sampleRate: sampleRate,
+      channels: channels,
+    );
+
+    _encoder = opus_dart.SimpleOpusEncoder(
+      sampleRate: sampleRate,
+      channels: channels,
+      application: opus_dart.Application.audio,
+    );
+
     _isInitialized = true;
   }
 
-  /// Encode PCM audio to Opus
-  /// Input: Int16 PCM samples (1920 samples = 40ms at 48kHz)
-  /// Output: Opus encoded frame
-  Uint8List encode(Uint8List pcmData) {
-    if (!_isInitialized) {
-      throw StateError('OpusCodec not initialized');
-    }
-
-    // TODO: Actual Opus encoding
-    // For now, return placeholder
-    return pcmData;
-  }
-
-  /// Decode Opus frame to PCM
+  /// Decode Opus frame to PCM Int16
   /// Input: Opus encoded frame
   /// Output: Int16 PCM samples
-  Uint8List decode(Uint8List opusData) {
-    if (!_isInitialized) {
+  Int16List decode(Uint8List opusData) {
+    if (!_isInitialized || _decoder == null) {
       throw StateError('OpusCodec not initialized');
     }
 
-    // TODO: Actual Opus decoding
-    // For now, return placeholder
-    return opusData;
+    return _decoder!.decode(input: opusData);
+  }
+
+  /// Encode PCM Int16 to Opus
+  /// Input: Int16 PCM samples
+  /// Output: Opus encoded frame
+  Uint8List encode(Int16List pcmData) {
+    if (!_isInitialized || _encoder == null) {
+      throw StateError('OpusCodec not initialized');
+    }
+
+    return _encoder!.encode(input: pcmData);
   }
 
   /// Dispose resources
   void dispose() {
+    if (_isInitialized) {
+      _decoder?.destroy();
+      _encoder?.destroy();
+    }
+    _decoder = null;
+    _encoder = null;
     _isInitialized = false;
   }
 }

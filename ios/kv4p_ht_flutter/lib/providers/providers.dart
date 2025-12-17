@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:kv4p_ht/audio/audio_service.dart';
 import 'package:kv4p_ht/ble/ble_manager.dart';
 import 'package:kv4p_ht/ble/ble_scanner.dart';
 import 'package:kv4p_ht/data/datasources/local/database.dart';
@@ -109,3 +110,12 @@ final isHighPowerProvider = StateProvider<bool>((ref) => true);
 
 /// Selected group state
 final selectedGroupProvider = StateProvider<String?>((ref) => null);
+
+// ============ Audio Providers ============
+
+/// Audio service provider
+final audioServiceProvider = Provider<AudioService>((ref) {
+  final service = AudioService();
+  ref.onDispose(() => service.dispose());
+  return service;
+});
