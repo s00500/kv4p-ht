@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <BLEUtils.h>
 #include <BLE2902.h>
 #include <esp_task_wdt.h>
+#include <esp_gap_ble_api.h>
 #include <queue>
 
 // KV4P BLE Service and Characteristic UUIDs
@@ -35,6 +36,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #define BLE_DEFAULT_MTU 512      // Request high MTU (max 517 for BLE 4.2)
 #define BLE_RX_BUFFER_SIZE 4096  // Ring buffer for incoming data
 
+// Connection parameters for low latency (units of 1.25ms for intervals)
+#define BLE_CONN_INT_MIN 6       // 7.5ms - minimum allowed by BLE spec
+#define BLE_CONN_INT_MAX 8       // 10ms - keep tight for audio
+#define BLE_CONN_LATENCY 0       // No slave latency - respond every interval
+#define BLE_CONN_TIMEOUT 100     // 1000ms supervision timeout
+
 // Forward declaration
 class BLETransport;
 
@@ -46,7 +53,7 @@ static BLETransport *g_bleTransport = nullptr;
  */
 class BLEServerCallbacksImpl : public BLEServerCallbacks {
 public:
-  void onConnect(BLEServer *pServer) override;
+  void onConnect(BLEServer *pServer, esp_ble_gatts_cb_param_t *param) override;
   void onDisconnect(BLEServer *pServer) override;
   void onMtuChanged(BLEServer *pServer, esp_ble_gatts_cb_param_t *param) override;
 };
@@ -121,8 +128,8 @@ public:
     BLEAdvertising *pAdvertising = BLEDevice::getAdvertising();
     pAdvertising->addServiceUUID(KV4P_SERVICE_UUID);
     pAdvertising->setScanResponse(true);
-    pAdvertising->setMinPreferred(0x06);  // 7.5ms connection interval
-    pAdvertising->setMaxPreferred(0x0C);  // 15ms connection interval
+    pAdvertising->setMinPreferred(BLE_CONN_INT_MIN);  // 7.5ms connection interval
+    pAdvertising->setMaxPreferred(BLE_CONN_INT_MAX);  // 10ms connection interval
     BLEDevice::startAdvertising();
 
     _initialized = true;
@@ -252,11 +259,31 @@ private:
 };
 
 // BLE Server Callbacks Implementation
-void BLEServerCallbacksImpl::onConnect(BLEServer *pServer) {
+void BLEServerCallbacksImpl::onConnect(BLEServer *pServer, esp_ble_gatts_cb_param_t *param) {
   Serial.println("[BLE] Client connected");
   if (g_bleTransport) {
     g_bleTransport->onConnect();
   }
+
+  // Request faster connection parameters for low-latency audio
+  esp_ble_conn_update_params_t conn_params;
+  memset(&conn_params, 0, sizeof(conn_params));
+
+  // Copy peer address from connection parameters
+  memcpy(conn_params.bda, param->connect.remote_bda, sizeof(esp_bd_addr_t));
+
+  conn_params.min_int = BLE_CONN_INT_MIN;  // 7.5ms
+  conn_params.max_int = BLE_CONN_INT_MAX;  // 10ms
+  conn_params.latency = BLE_CONN_LATENCY;  // 0
+  conn_params.timeout = BLE_CONN_TIMEOUT;  // 1000ms
+
+  // Small delay to let connection stabilize
+  delay(50);
+
+  esp_err_t err = esp_ble_gap_update_conn_params(&conn_params);
+  Serial.printf("[BLE] Connection param update requested: %s (min=%.1fms, max=%.1fms)\n",
+                err == ESP_OK ? "OK" : "FAILED",
+                BLE_CONN_INT_MIN * 1.25, BLE_CONN_INT_MAX * 1.25);
 }
 
 void BLEServerCallbacksImpl::onDisconnect(BLEServer *pServer) {
