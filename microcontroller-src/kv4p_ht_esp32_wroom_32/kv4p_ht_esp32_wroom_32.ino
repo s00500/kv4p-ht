@@ -97,6 +97,11 @@ void setup() {
   Serial.println("[BOOT] boardSetup done");
   Serial.flush();
 
+  // Note: Audio codecs are now initialized when entering RX/TX mode
+  // This avoids memory fragmentation issues with BLE
+  Serial.println("[BOOT] Audio codecs will init on first use");
+  Serial.flush();
+
   // Initialize USB transport first (handles Serial setup for logging)
   usbTransport.begin();
 #if BLE_ONLY_MODE

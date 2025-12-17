@@ -24,17 +24,26 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "globals.h"
 #include "protocol.h"
 
+// Original architecture with EncodedAudioStream
 bool txStreamConfigured = false;
 I2SStream out;
 AudioInfo txInfo(AUDIO_SAMPLE_RATE, 1, 16);
 OpusAudioDecoder txDec;
-EncodedAudioStream txOut(&out, &txDec); 
+EncodedAudioStream txOut(&out, &txDec);
 
 // Tx runaway detection stuff
 uint32_t txStartTime = -1;
 const uint16_t RUNAWAY_TX_SEC = 200;
 
-void initI2STx() {  
+// No-op for compatibility - codec init happens in initI2STx
+void initTxCodec() {
+  // Intentionally empty - using original init pattern in initI2STx
+  Serial.printf("[TX] initTxCodec called (no-op), free heap: %d\n", ESP.getFreeHeap());
+}
+
+void initI2STx() {
+  Serial.printf("[TX] initI2STx starting, free heap: %d\n", ESP.getFreeHeap());
+
   auto config = out.defaultConfig(TX_MODE);
   config.copyFrom(txInfo);
   config.pin_data = hw.pins.pinAudioOut;
@@ -43,24 +52,28 @@ void initI2STx() {
   config.auto_clear = false;
   config.signal_type = PDM;
   out.begin(config);
-  // configure OPUS additinal parameters
+  Serial.println("[TX] I2S output started");
+
+  // Configure decoder (but don't begin - let EncodedAudioStream handle that)
+  Serial.printf("[TX] Configuring decoder, free heap: %d\n", ESP.getFreeHeap());
   txDec.setAudioInfo(txInfo);
   auto &decoderConfig = txDec.config();
   decoderConfig.max_buffer_write_size = PROTO_MTU;
-  txDec.begin(decoderConfig);
-  // Open output
+  Serial.printf("[TX] Decoder configured, free heap: %d\n", ESP.getFreeHeap());
+
+  // Open encoded input stream
+  Serial.println("[TX] Starting encoded input stream...");
   txOut.begin(txInfo);
+
   i2s_zero_dma_buffer(I2S_NUM_0);
+  Serial.printf("[TX] initI2STx complete, free heap: %d\n", ESP.getFreeHeap());
   txStreamConfigured = true;
 }
 
 void endI2STx() {
   if (txStreamConfigured) {
     // Set pin to INPUT before stopping I2S to avoid end-of-TX click.
-    // If left as output, the last PDM bit may hold the line high or low,
-    // causing a DC step across the AC-coupling cap and producing a pop.
-    // Forcing the pin to high-Z prevents this.
-    pinMode(hw.pins.pinAudioOut, INPUT); 
+    pinMode(hw.pins.pinAudioOut, INPUT);
     txOut.end();
     out.end();
   }
@@ -68,11 +81,13 @@ void endI2STx() {
 }
 
 void processTxAudio(uint8_t *src, size_t len) {
+  if (!txStreamConfigured) return;
+
   size_t totalWritten = 0;
   while (totalWritten < len) {
-      size_t written = txOut.write(src + totalWritten, len - totalWritten);
-      totalWritten += written;
-      esp_task_wdt_reset();
+    size_t written = txOut.write(src + totalWritten, len - totalWritten);
+    totalWritten += written;
+    esp_task_wdt_reset();
   }
 }
 

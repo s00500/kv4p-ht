@@ -38,7 +38,7 @@ public:
       return len;
     }
     return len;
-  } 
+  }
 };
 
 #define DECAY_TIME 0.25  // seconds
@@ -64,22 +64,29 @@ private:
   }
 };
 
+// Original architecture with EncodedAudioStream and StreamCopy
 bool rxStreamConfigured = false;
 AnalogAudioStream in;
 AudioInfo rxInfo(AUDIO_SAMPLE_RATE, 1, 16);
 OpusAudioEncoder rxEnc;
 SerialOutput rxAudioOutput;
 EncodedAudioStream rxOut(&rxAudioOutput, &rxEnc);
-AudioEffectStream effects(in);  
+AudioEffectStream effects(in);
 StreamCopy rxCopier(rxOut, effects);
 Boost mute(0.0);
 Boost gain(16.0);
 DCOffsetRemover dcOffsetRemover(DECAY_TIME, AUDIO_SAMPLE_RATE);
 
+// No-op for compatibility - codec init happens in initI2SRx
+void initRxCodec() {
+  // Intentionally empty - using original init pattern in initI2SRx
+  Serial.printf("[RX] initRxCodec called (no-op), free heap: %d\n", ESP.getFreeHeap());
+}
+
 inline void injectADCBias() {
   dac_output_enable(DAC_CHANNEL_2);  // GPIO26 (DAC1)
   dac_output_voltage(DAC_CHANNEL_2, (255.0 / 3.3) * hw.adcBias);
-} 
+}
 
 inline void setUpADCAttenuator() {
   adc1_config_channel_atten(I2S_ADC_CHANNEL, hw.adcAttenuation);
@@ -92,7 +99,7 @@ void initI2SRx() {
   setUpADCAttenuator();
   Serial.println("[RX] ADC configured");
 
-  //AudioToolsLogger.begin(debugPrinter, AudioToolsLogLevel::Debug);
+  // Start analog input
   auto config = in.defaultConfig(RX_MODE);
   config.copyFrom(rxInfo);
   config.is_auto_center_read = false; // We use dcOffsetRemover instead
@@ -104,38 +111,30 @@ void initI2SRx() {
   in.begin(config);
   Serial.println("[RX] Analog input started");
 
-  // Configure OPUS encoder settings BEFORE calling rxOut.begin()
-  // (rxOut.begin() will call rxEnc.begin() internally)
+  // Configure encoder (but don't begin - let EncodedAudioStream handle that)
+  Serial.printf("[RX] Configuring encoder, free heap: %d\n", ESP.getFreeHeap());
   rxEnc.setAudioInfo(rxInfo);
   auto &encoderConfig = rxEnc.config();
   encoderConfig.application = OPUS_APPLICATION_AUDIO;
   encoderConfig.frame_sizes_ms_x2 = OPUS_FRAMESIZE_40_MS;
   encoderConfig.vbr = 1;
   encoderConfig.max_bandwidth = OPUS_BANDWIDTH_NARROWBAND;
-  Serial.println("[RX] Opus encoder configured");
+  Serial.printf("[RX] Encoder configured, free heap: %d\n", ESP.getFreeHeap());
 
-  // effects
-  Serial.printf("[RX] Setting up effects, free heap: %d\n", ESP.getFreeHeap());
+  // Effects
+  Serial.println("[RX] Setting up effects...");
   effects.clear();
-  Serial.println("[RX] Adding effects...");
   effects.addEffect(dcOffsetRemover);
-  Serial.println("[RX] Added dcOffsetRemover");
   effects.addEffect(gain);
-  Serial.println("[RX] Added gain");
   effects.addEffect(mute);
-  Serial.println("[RX] Added mute");
   effects.begin(rxInfo);
   Serial.println("[RX] Effects started");
 
-  // Start the encoded output stream (this will call rxEnc.begin() internally)
+  // Open encoded output stream
   Serial.println("[RX] Starting encoded output stream...");
-  if (!rxOut.begin(rxInfo)) {
-    Serial.println("[RX] ERROR: Failed to start encoded output stream!");
-    return;
-  }
-  Serial.println("[RX] Encoded output stream started");
-
+  rxOut.begin(rxInfo);
   Serial.printf("[RX] initI2SRx complete, free heap: %d\n", ESP.getFreeHeap());
+
   rxStreamConfigured = true;
 }
 
@@ -147,7 +146,7 @@ void endI2SRx() {
   }
   rxStreamConfigured = false;
 }
-  
+
 void rxAudioLoop() {
   if (mode == MODE_RX && rxStreamConfigured) {
     mute.setActive(squelched);
