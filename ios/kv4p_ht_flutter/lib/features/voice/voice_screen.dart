@@ -33,7 +33,10 @@ class VoiceScreen extends ConsumerStatefulWidget {
 class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   int? _activeMemoryId;
   StreamSubscription<Uint8List>? _audioSubscription;
+  StreamSubscription<AudioStats>? _statsSubscription;
   late AudioService _audioService;
+  AudioStats? _lastStats;
+  bool _showDebugHud = true;  // Toggle for debug HUD
 
   @override
   void initState() {
@@ -51,6 +54,13 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     final radioService = ref.read(radioServiceProvider);
     _audioSubscription = radioService.rxAudioStream.listen((opusData) {
       _audioService.playOpusAudio(opusData);
+    });
+
+    // Subscribe to audio stats for debug HUD
+    _statsSubscription = _audioService.statsStream.listen((stats) {
+      setState(() {
+        _lastStats = stats;
+      });
     });
   }
 
@@ -162,6 +172,7 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   @override
   void dispose() {
     _audioSubscription?.cancel();
+    _statsSubscription?.cancel();
     super.dispose();
   }
 
@@ -226,7 +237,22 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
               child: SMeter(value: sMeterValue),
             ),
 
-            const SizedBox(height: 16),
+            // Debug HUD (tap to toggle)
+            if (_showDebugHud && _lastStats != null)
+              GestureDetector(
+                onTap: () => setState(() => _showDebugHud = !_showDebugHud),
+                child: _AudioDebugHud(stats: _lastStats!),
+              ),
+            if (!_showDebugHud)
+              GestureDetector(
+                onTap: () => setState(() => _showDebugHud = true),
+                child: const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: Text('Tap to show debug', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                ),
+              ),
+
+            const SizedBox(height: 8),
 
             // Memory list
             Expanded(
@@ -283,6 +309,78 @@ class _ConnectionStatusBar extends StatelessWidget {
           color: Colors.white,
           fontWeight: FontWeight.bold,
         ),
+      ),
+    );
+  }
+}
+
+/// Debug HUD showing audio statistics
+class _AudioDebugHud extends StatelessWidget {
+  final AudioStats stats;
+
+  const _AudioDebugHud({required this.stats});
+
+  @override
+  Widget build(BuildContext context) {
+    // Color code based on health
+    final gapColor = stats.maxFrameGapMs > 100 ? Colors.red :
+                     stats.maxFrameGapMs > 60 ? Colors.orange : Colors.green;
+    final underrunColor = stats.underruns > 10 ? Colors.red :
+                          stats.underruns > 0 ? Colors.orange : Colors.green;
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: Colors.black87,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'AUDIO DEBUG (tap to hide)',
+            style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              _StatItem('RCV', '${stats.framesReceived}', Colors.white),
+              _StatItem('DEC', '${stats.framesDecoded}', Colors.white),
+              _StatItem('FED', '${stats.framesFed}', Colors.white),
+              _StatItem('Q', '${stats.queueDepth}', Colors.cyan),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              _StatItem('UNDER', '${stats.underruns}', underrunColor),
+              _StatItem('ERR', '${stats.decodeErrors}', stats.decodeErrors > 0 ? Colors.red : Colors.white),
+              _StatItem('GAP', '${stats.maxFrameGapMs}ms', gapColor),
+              _StatItem('>60ms', '${stats.gapsOver60ms}', stats.gapsOver60ms > 5 ? Colors.orange : Colors.white),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatItem extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
+
+  const _StatItem(this.label, this.value, this.color);
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: Column(
+        children: [
+          Text(label, style: const TextStyle(color: Colors.white54, fontSize: 9)),
+          Text(value, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.bold)),
+        ],
       ),
     );
   }

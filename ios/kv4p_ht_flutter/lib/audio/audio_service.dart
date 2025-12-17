@@ -7,6 +7,33 @@ import 'package:opus_flutter/opus_flutter.dart' as opus_flutter;
 import 'package:opus_dart/opus_dart.dart' as opus_dart;
 import 'package:kv4p_ht/core/constants/audio_constants.dart';
 
+/// Audio statistics for debug display
+class AudioStats {
+  final int framesReceived;
+  final int framesDecoded;
+  final int framesFed;
+  final int underruns;
+  final int decodeErrors;
+  final int queueDepth;
+  final int minQueueDepth;
+  final int maxQueueDepth;
+  final int maxFrameGapMs;
+  final int gapsOver60ms;
+
+  const AudioStats({
+    required this.framesReceived,
+    required this.framesDecoded,
+    required this.framesFed,
+    required this.underruns,
+    required this.decodeErrors,
+    required this.queueDepth,
+    required this.minQueueDepth,
+    required this.maxQueueDepth,
+    required this.maxFrameGapMs,
+    required this.gapsOver60ms,
+  });
+}
+
 /// Audio service for capturing microphone and playing speaker audio
 class AudioService {
   bool _isInitialized = false;
@@ -22,8 +49,8 @@ class AudioService {
   bool _isStartingPlayback = false;  // Guard against concurrent startPlayback calls
 
   // Pre-buffer threshold: accumulate this many frames before starting playback
-  // Increased to 5 frames (200ms) for better BLE jitter absorption
-  static const int _preBufferFrames = 5;
+  // Keep minimal for real-time audio (2 frames = 80ms at 40ms/frame)
+  static const int _preBufferFrames = 2;
 
   // === DIAGNOSTIC COUNTERS ===
   int _framesReceived = 0;
@@ -35,7 +62,16 @@ class AudioService {
   int _minQueueDepth = 999;
   int _maxQueueDepth = 0;
 
+  // Frame arrival timing diagnostics
+  DateTime? _lastFrameTime;
+  int _maxFrameGapMs = 0;
+  int _frameGapsOver60ms = 0;  // Count gaps > 60ms (1.5x expected 40ms)
+
   final _audioStreamController = StreamController<Uint8List>.broadcast();
+  final _statsController = StreamController<AudioStats>.broadcast();
+
+  /// Stream of audio statistics for debug HUD
+  Stream<AudioStats> get statsStream => _statsController.stream;
 
   /// Stream of captured PCM audio data (for encoding to Opus)
   Stream<Uint8List> get audioStream => _audioStreamController.stream;
@@ -112,16 +148,33 @@ class AudioService {
     print('[AudioService] Starting player stream...');
 
     try {
-      // Use larger buffer for smoother playback
-      // 48kHz * 1 channel * 2 bytes * 0.2s = 19200 bytes for 200ms buffer
-      // This matches 5 frames (40ms each) to absorb BLE jitter
+      // Use large buffer for smoother playback
+      // 48kHz * 1 channel * 2 bytes * 1.0s = 96000 bytes for 1 second buffer
+      // This provides enough headroom to absorb BLE timing variations
       await _player.startPlayerFromStream(
         codec: Codec.pcm16,
         sampleRate: AudioConstants.sampleRate,
         numChannels: AudioConstants.channels,
         interleaved: true,
-        bufferSize: 19200,
+        bufferSize: 96000,
       );
+
+      // Pre-fill the player buffer with queued frames before marking as playing
+      // This prevents initial underruns
+      if (_audioQueue.isNotEmpty) {
+        int prefilled = 0;
+        // Combine all pre-buffered frames into one large chunk
+        final prefillBuffer = BytesBuilder(copy: false);
+        while (_audioQueue.isNotEmpty && prefilled < 15) {
+          prefillBuffer.add(_audioQueue.removeFirst());
+          prefilled++;
+          _framesFed++;
+        }
+        if (prefilled > 0) {
+          await _player.feedUint8FromStream(prefillBuffer.takeBytes());
+          print('[AudioService] Pre-filled player with $prefilled frames');
+        }
+      }
 
       _isPlaying = true;
       print('[AudioService] Player started, starting feed pump');
@@ -147,8 +200,10 @@ class AudioService {
   }
 
   /// Async loop that continuously feeds audio from the queue
-  /// Feeds multiple frames per iteration to keep up with playback
+  /// Combines frames and feeds aggressively to keep player buffer full
   Future<void> _feedLoop() async {
+    final combineBuffer = BytesBuilder(copy: false);
+
     while (_isPlaying) {
       // Track queue depth for diagnostics
       final depth = _audioQueue.length;
@@ -156,25 +211,28 @@ class AudioService {
       if (depth > _maxQueueDepth) _maxQueueDepth = depth;
 
       if (_audioQueue.isNotEmpty) {
-        // Feed up to 5 frames per iteration to stay ahead of playback
-        int framesToFeed = _audioQueue.length.clamp(1, 5);
-        for (int i = 0; i < framesToFeed && _audioQueue.isNotEmpty; i++) {
-          final pcmData = _audioQueue.removeFirst();
+        // Combine ALL available frames into one feed for efficiency
+        combineBuffer.clear();
+        int framesCombined = 0;
+
+        while (_audioQueue.isNotEmpty) {
+          combineBuffer.add(_audioQueue.removeFirst());
+          framesCombined++;
+          _framesFed++;
+        }
+
+        if (framesCombined > 0) {
           try {
-            // Use non-blocking feed by not awaiting each one
-            _player.feedUint8FromStream(pcmData);
-            _framesFed++;
+            await _player.feedUint8FromStream(combineBuffer.takeBytes());
           } catch (e) {
             print('[AUDIO] Feed error: $e');
           }
         }
-        // Small yield to allow other async operations
-        await Future.delayed(const Duration(milliseconds: 1));
       } else {
         // UNDERRUN: queue empty while playing
         _underrunCount++;
-        // Wait a bit before checking again
-        await Future.delayed(const Duration(milliseconds: 5));
+        // Wait briefly before checking again
+        await Future.delayed(const Duration(milliseconds: 1));
       }
 
       // Print stats every 2 seconds
@@ -184,23 +242,53 @@ class AudioService {
     _isFeeding = false;
   }
 
-  /// Print diagnostic stats every 2 seconds
+  /// Emit and print diagnostic stats every 2 seconds
   void _printPeriodicStats() {
     final now = DateTime.now();
     if (_lastStatsTime == null || now.difference(_lastStatsTime!).inSeconds >= 2) {
+      final stats = AudioStats(
+        framesReceived: _framesReceived,
+        framesDecoded: _framesDecoded,
+        framesFed: _framesFed,
+        underruns: _underrunCount,
+        decodeErrors: _decodeErrors,
+        queueDepth: _audioQueue.length,
+        minQueueDepth: _minQueueDepth,
+        maxQueueDepth: _maxQueueDepth,
+        maxFrameGapMs: _maxFrameGapMs,
+        gapsOver60ms: _frameGapsOver60ms,
+      );
+
+      // Emit to stream for UI
+      _statsController.add(stats);
+
+      // Also print for console debugging
       print('[AUDIO STATS] rcv:$_framesReceived dec:$_framesDecoded fed:$_framesFed '
           'underruns:$_underrunCount decErr:$_decodeErrors '
-          'queue:${_audioQueue.length} (min:$_minQueueDepth max:$_maxQueueDepth)');
+          'queue:${_audioQueue.length} (min:$_minQueueDepth max:$_maxQueueDepth) '
+          'maxGap:${_maxFrameGapMs}ms gaps>60ms:$_frameGapsOver60ms');
+
       _lastStatsTime = now;
       // Reset min/max for next period
       _minQueueDepth = _audioQueue.length;
       _maxQueueDepth = _audioQueue.length;
+      _maxFrameGapMs = 0;
+      _frameGapsOver60ms = 0;
     }
   }
 
   /// Queue Opus audio data for playback (decode and buffer)
   void playOpusAudio(Uint8List opusData) {
     _framesReceived++;
+
+    // Track frame arrival timing
+    final now = DateTime.now();
+    if (_lastFrameTime != null) {
+      final gapMs = now.difference(_lastFrameTime!).inMilliseconds;
+      if (gapMs > _maxFrameGapMs) _maxFrameGapMs = gapMs;
+      if (gapMs > 60) _frameGapsOver60ms++;  // Expected 40ms, flag if > 60ms
+    }
+    _lastFrameTime = now;
 
     if (!_isInitialized || _codec == null) {
       print('[AUDIO] Not initialized, ignoring audio');
@@ -213,8 +301,19 @@ class AudioService {
       _framesDecoded++;
 
       // Sanity check: expected 1920 samples for 40ms @ 48kHz
-      if (pcm.length != 1920 && _framesDecoded <= 5) {
+      if (pcm.length != 1920) {
         print('[AUDIO] WARNING: Unexpected PCM length: ${pcm.length} (expected 1920)');
+      }
+
+      // Log first few frames and occasional samples for debugging
+      if (_framesDecoded <= 3 || _framesDecoded % 100 == 0) {
+        // Check PCM amplitude (should see non-zero values for real audio)
+        int minVal = 0, maxVal = 0;
+        for (int i = 0; i < pcm.length; i++) {
+          if (pcm[i] < minVal) minVal = pcm[i];
+          if (pcm[i] > maxVal) maxVal = pcm[i];
+        }
+        print('[AUDIO] Frame $_framesDecoded: opus=${opusData.length}B, pcm=${pcm.length} samples, range=[$minVal..$maxVal]');
       }
 
       // Convert Int16List to Uint8List (little-endian bytes)
@@ -273,6 +372,7 @@ class AudioService {
     await stopPlayback();
     await _player.closePlayer();
     await _audioStreamController.close();
+    await _statsController.close();
     _codec?.dispose();
     _codec = null;
     _isInitialized = false;

@@ -161,10 +161,9 @@ public:
       _txChar->notify();
       sent += toSend;
 
-      // Small delay between fragments to avoid BLE congestion
+      // Feed watchdog during long transfers (no delay - BLE handles flow control)
       if (sent < len) {
-        delay(1);
-        esp_task_wdt_reset();  // Feed watchdog during long transfers
+        esp_task_wdt_reset();
       }
     }
     return sent;
