@@ -22,8 +22,18 @@ class AudioService {
   bool _isStartingPlayback = false;  // Guard against concurrent startPlayback calls
 
   // Pre-buffer threshold: accumulate this many frames before starting playback
-  // Set to 1 for minimal latency (start immediately on first frame)
-  static const int _preBufferFrames = 1;
+  // Increased to 5 frames (200ms) for better BLE jitter absorption
+  static const int _preBufferFrames = 5;
+
+  // === DIAGNOSTIC COUNTERS ===
+  int _framesReceived = 0;
+  int _framesDecoded = 0;
+  int _framesFed = 0;
+  int _underrunCount = 0;
+  int _decodeErrors = 0;
+  DateTime? _lastStatsTime;
+  int _minQueueDepth = 999;
+  int _maxQueueDepth = 0;
 
   final _audioStreamController = StreamController<Uint8List>.broadcast();
 
@@ -103,13 +113,14 @@ class AudioService {
 
     try {
       // Use larger buffer for smoother playback
-      // 48kHz * 1 channel * 2 bytes * 0.1s = 9600 bytes for 100ms buffer
+      // 48kHz * 1 channel * 2 bytes * 0.2s = 19200 bytes for 200ms buffer
+      // This matches 5 frames (40ms each) to absorb BLE jitter
       await _player.startPlayerFromStream(
         codec: Codec.pcm16,
         sampleRate: AudioConstants.sampleRate,
         numChannels: AudioConstants.channels,
         interleaved: true,
-        bufferSize: 9600,
+        bufferSize: 19200,
       );
 
       _isPlaying = true;
@@ -136,40 +147,75 @@ class AudioService {
   }
 
   /// Async loop that continuously feeds audio from the queue
+  /// Feeds multiple frames per iteration to keep up with playback
   Future<void> _feedLoop() async {
-    int feedCount = 0;
     while (_isPlaying) {
+      // Track queue depth for diagnostics
+      final depth = _audioQueue.length;
+      if (depth < _minQueueDepth) _minQueueDepth = depth;
+      if (depth > _maxQueueDepth) _maxQueueDepth = depth;
+
       if (_audioQueue.isNotEmpty) {
-        final pcmData = _audioQueue.removeFirst();
-        try {
-          await _player.feedUint8FromStream(pcmData);
-          feedCount++;
-          if (feedCount % 25 == 0) {
-            print('[AudioService] Fed $feedCount chunks, queue: ${_audioQueue.length}');
+        // Feed up to 5 frames per iteration to stay ahead of playback
+        int framesToFeed = _audioQueue.length.clamp(1, 5);
+        for (int i = 0; i < framesToFeed && _audioQueue.isNotEmpty; i++) {
+          final pcmData = _audioQueue.removeFirst();
+          try {
+            // Use non-blocking feed by not awaiting each one
+            _player.feedUint8FromStream(pcmData);
+            _framesFed++;
+          } catch (e) {
+            print('[AUDIO] Feed error: $e');
           }
-        } catch (e) {
-          print('[AudioService] Feed error: $e');
         }
+        // Small yield to allow other async operations
+        await Future.delayed(const Duration(milliseconds: 1));
       } else {
-        // No data available, wait a bit before checking again
+        // UNDERRUN: queue empty while playing
+        _underrunCount++;
+        // Wait a bit before checking again
         await Future.delayed(const Duration(milliseconds: 5));
       }
+
+      // Print stats every 2 seconds
+      _printPeriodicStats();
     }
-    print('[AudioService] Feed loop ended, fed $feedCount total chunks');
+    print('[AUDIO] Feed loop ended. Total fed: $_framesFed, underruns: $_underrunCount');
     _isFeeding = false;
+  }
+
+  /// Print diagnostic stats every 2 seconds
+  void _printPeriodicStats() {
+    final now = DateTime.now();
+    if (_lastStatsTime == null || now.difference(_lastStatsTime!).inSeconds >= 2) {
+      print('[AUDIO STATS] rcv:$_framesReceived dec:$_framesDecoded fed:$_framesFed '
+          'underruns:$_underrunCount decErr:$_decodeErrors '
+          'queue:${_audioQueue.length} (min:$_minQueueDepth max:$_maxQueueDepth)');
+      _lastStatsTime = now;
+      // Reset min/max for next period
+      _minQueueDepth = _audioQueue.length;
+      _maxQueueDepth = _audioQueue.length;
+    }
   }
 
   /// Queue Opus audio data for playback (decode and buffer)
   void playOpusAudio(Uint8List opusData) {
+    _framesReceived++;
+
     if (!_isInitialized || _codec == null) {
-      print('[AudioService] Not initialized, ignoring audio');
+      print('[AUDIO] Not initialized, ignoring audio');
       return;
     }
 
     try {
       // Decode Opus to PCM Int16
       final pcm = _codec!.decode(opusData);
-      print('[AudioService] Decoded ${opusData.length} bytes -> ${pcm.length} samples');
+      _framesDecoded++;
+
+      // Sanity check: expected 1920 samples for 40ms @ 48kHz
+      if (pcm.length != 1920 && _framesDecoded <= 5) {
+        print('[AUDIO] WARNING: Unexpected PCM length: ${pcm.length} (expected 1920)');
+      }
 
       // Convert Int16List to Uint8List (little-endian bytes)
       final bytes = Uint8List.fromList(
@@ -178,15 +224,17 @@ class AudioService {
 
       // Add to queue
       _audioQueue.add(bytes);
-      print('[AudioService] Queue size: ${_audioQueue.length}, isPlaying: $_isPlaying');
 
       // Auto-start playback after pre-buffering
-      if (!_isPlaying && _audioQueue.length >= _preBufferFrames) {
-        print('[AudioService] Starting playback (pre-buffer reached)');
+      if (!_isPlaying && !_isStartingPlayback && _audioQueue.length >= _preBufferFrames) {
+        print('[AUDIO] Pre-buffer reached (${_audioQueue.length} frames), starting playback');
         startPlayback();
       }
     } catch (e) {
-      print('[AudioService] Error decoding Opus audio: $e');
+      _decodeErrors++;
+      if (_decodeErrors <= 10) {
+        print('[AUDIO] Decode error #$_decodeErrors: $e (input: ${opusData.length} bytes)');
+      }
     }
   }
 

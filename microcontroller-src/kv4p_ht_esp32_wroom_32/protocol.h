@@ -124,7 +124,13 @@ REQUIRE_TRIVIALLY_COPYABLE(RSSIState);
 /**
  * Send a command with params via active transport
  * Format: [DELIMITER(4 bytes)] [CMD(1 byte)] [paramLen(2 bytes)] [param data(N bytes)]
+ *
+ * IMPORTANT: We buffer the entire frame before sending to avoid BLE fragmentation.
+ * Multiple small writes would result in multiple BLE notifications, causing latency.
  */
+// Static buffer for building frames (header + max payload)
+static uint8_t _frameBuf[DELIMITER_LENGTH + 1 + 2 + PROTO_MTU];
+
 void __sendCmdToHost(SndCommand cmd, const uint8_t *params, size_t paramsLen) {
   if (activeTransport == nullptr || !activeTransport->isConnected()) {
     return;  // No active transport
@@ -133,17 +139,30 @@ void __sendCmdToHost(SndCommand cmd, const uint8_t *params, size_t paramsLen) {
   if (paramsLen > PROTO_MTU) {
     paramsLen = PROTO_MTU;
   }
+
+  // Build complete frame in buffer
+  size_t offset = 0;
+
   // 1. Leading delimiter
-  activeTransport->write(COMMAND_DELIMITER, DELIMITER_LENGTH);
+  memcpy(_frameBuf + offset, COMMAND_DELIMITER, DELIMITER_LENGTH);
+  offset += DELIMITER_LENGTH;
+
   // 2. Command byte
-  activeTransport->write((uint8_t*) &cmd, 1);
+  _frameBuf[offset++] = (uint8_t)cmd;
+
   // 3. Parameter length (2 bytes, little-endian)
   uint16_t len = paramsLen;
-  activeTransport->write((uint8_t*) &len, sizeof(len));
+  memcpy(_frameBuf + offset, &len, sizeof(len));
+  offset += sizeof(len);
+
   // 4. Parameter bytes
   if (paramsLen > 0) {
-    activeTransport->write(params, paramsLen);
+    memcpy(_frameBuf + offset, params, paramsLen);
+    offset += paramsLen;
   }
+
+  // Send complete frame in single write
+  activeTransport->write(_frameBuf, offset);
 }
 
 void inline __sendCmdToHost(SndCommand cmd) {
