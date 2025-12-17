@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:kv4p_ht/data/datasources/local/database.dart';
+import 'package:kv4p_ht/core/constants/radio_constants.dart';
+import 'package:kv4p_ht/data/datasources/local/database.dart' as db;
+import 'package:kv4p_ht/data/models/channel_memory.dart';
 import 'package:kv4p_ht/data/models/radio_state.dart';
 import 'package:kv4p_ht/providers/providers.dart';
 import 'package:kv4p_ht/features/voice/widgets/ptt_button.dart';
@@ -40,7 +42,61 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     await radioService.tuneToFrequency(146.52);
   }
 
-  Future<void> _tuneToMemory(ChannelMemory memory) async {
+  void _showFrequencyDialog() {
+    final currentFreq = ref.read(currentFrequencyProvider);
+    final controller = TextEditingController(text: currentFreq);
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Enter Frequency'),
+        content: TextField(
+          controller: controller,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+            labelText: 'Frequency (MHz)',
+            hintText: '146.5200',
+            border: OutlineInputBorder(),
+          ),
+          autofocus: true,
+          onSubmitted: (_) => _tuneToEnteredFrequency(controller.text, context),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => _tuneToEnteredFrequency(controller.text, context),
+            child: const Text('Tune'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _tuneToEnteredFrequency(String freqText, BuildContext dialogContext) async {
+    final frequency = double.tryParse(freqText);
+    if (frequency == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Invalid frequency')),
+      );
+      return;
+    }
+
+    Navigator.of(dialogContext).pop();
+
+    final radioService = ref.read(radioServiceProvider);
+    await radioService.tuneToFrequency(frequency);
+
+    setState(() {
+      _activeMemoryId = null;
+    });
+    ref.read(currentFrequencyProvider.notifier).state = freqText;
+    ref.read(currentMemoryNameProvider.notifier).state = 'Simplex';
+  }
+
+  Future<void> _tuneToMemory(db.ChannelMemory memory) async {
     final radioService = ref.read(radioServiceProvider);
     await radioService.tuneToMemory(
       _convertToDataModel(memory),
@@ -54,8 +110,18 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   }
 
   // Convert database model to data model
-  _convertToDataModel(ChannelMemory dbMemory) {
-    return _ChannelMemoryAdapter(dbMemory);
+  ChannelMemory _convertToDataModel(db.ChannelMemory dbMemory) {
+    return ChannelMemory(
+      memoryId: dbMemory.memoryId,
+      name: dbMemory.name,
+      frequency: dbMemory.frequency,
+      offset: OffsetDirection.values[dbMemory.offset],
+      txTone: dbMemory.txTone,
+      rxTone: dbMemory.rxTone,
+      group: dbMemory.memoryGroup,
+      offsetKhz: dbMemory.offsetKhz,
+      skipDuringScan: dbMemory.skipDuringScan,
+    );
   }
 
   Future<void> _startPtt() async {
@@ -125,9 +191,7 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
                 frequency: frequency,
                 memoryName: memoryName,
                 isEditable: radioMode == RadioMode.rx,
-                onTap: () {
-                  // TODO: Open frequency input dialog
-                },
+                onTap: _showFrequencyDialog,
               ),
             ),
 
@@ -199,30 +263,3 @@ class _ConnectionStatusBar extends StatelessWidget {
   }
 }
 
-/// Adapter to convert database ChannelMemory to data model
-class _ChannelMemoryAdapter {
-  final ChannelMemory _dbMemory;
-
-  _ChannelMemoryAdapter(this._dbMemory);
-
-  double get txFrequency {
-    final freq = double.tryParse(_dbMemory.frequency) ?? 146.52;
-    switch (_dbMemory.offset) {
-      case 0:
-        return freq;
-      case 1:
-        return freq - (_dbMemory.offsetKhz / 1000.0);
-      case 2:
-        return freq + (_dbMemory.offsetKhz / 1000.0);
-      default:
-        return freq;
-    }
-  }
-
-  double get rxFrequency {
-    return double.tryParse(_dbMemory.frequency) ?? 146.52;
-  }
-
-  String get txTone => _dbMemory.txTone;
-  String get rxTone => _dbMemory.rxTone;
-}
