@@ -83,8 +83,8 @@ void initRxCodec() {
   // Just configure - don't call begin() here, let EncodedAudioStream handle it
   rxEnc.setAudioInfo(rxInfo);
   auto &encoderConfig = rxEnc.config();
-  encoderConfig.application = OPUS_APPLICATION_AUDIO;
-  encoderConfig.frame_sizes_ms_x2 = OPUS_FRAMESIZE_40_MS;
+  encoderConfig.application = OPUS_APPLICATION_VOIP;  // Optimized for speech
+  encoderConfig.frame_sizes_ms_x2 = OPUS_FRAMESIZE_20_MS;  // 20ms for lower latency
   encoderConfig.vbr = 1;
   encoderConfig.max_bandwidth = OPUS_BANDWIDTH_NARROWBAND;
 }

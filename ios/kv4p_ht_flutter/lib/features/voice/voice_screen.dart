@@ -357,7 +357,7 @@ class _AudioDebugHud extends StatelessWidget {
               _StatItem('UNDER', '${stats.underruns}', underrunColor),
               _StatItem('ERR', '${stats.decodeErrors}', stats.decodeErrors > 0 ? Colors.red : Colors.white),
               _StatItem('GAP', '${stats.maxFrameGapMs}ms', gapColor),
-              _StatItem('>60ms', '${stats.gapsOver60ms}', stats.gapsOver60ms > 5 ? Colors.orange : Colors.white),
+              _StatItem('LATE', '${stats.gapsOver60ms}', stats.gapsOver60ms > 5 ? Colors.orange : Colors.white),
             ],
           ),
         ],

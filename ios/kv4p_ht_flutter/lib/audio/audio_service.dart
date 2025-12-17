@@ -65,7 +65,7 @@ class AudioService {
   // Frame arrival timing diagnostics
   DateTime? _lastFrameTime;
   int _maxFrameGapMs = 0;
-  int _frameGapsOver60ms = 0;  // Count gaps > 60ms (1.5x expected 40ms)
+  int _lateFrames = 0;  // Count gaps > 30ms (1.5x expected 20ms)
 
   final _audioStreamController = StreamController<Uint8List>.broadcast();
   final _statsController = StreamController<AudioStats>.broadcast();
@@ -256,7 +256,7 @@ class AudioService {
         minQueueDepth: _minQueueDepth,
         maxQueueDepth: _maxQueueDepth,
         maxFrameGapMs: _maxFrameGapMs,
-        gapsOver60ms: _frameGapsOver60ms,
+        gapsOver60ms: _lateFrames,
       );
 
       // Emit to stream for UI
@@ -266,14 +266,14 @@ class AudioService {
       print('[AUDIO STATS] rcv:$_framesReceived dec:$_framesDecoded fed:$_framesFed '
           'underruns:$_underrunCount decErr:$_decodeErrors '
           'queue:${_audioQueue.length} (min:$_minQueueDepth max:$_maxQueueDepth) '
-          'maxGap:${_maxFrameGapMs}ms gaps>60ms:$_frameGapsOver60ms');
+          'maxGap:${_maxFrameGapMs}ms late:$_lateFrames');
 
       _lastStatsTime = now;
       // Reset min/max for next period
       _minQueueDepth = _audioQueue.length;
       _maxQueueDepth = _audioQueue.length;
       _maxFrameGapMs = 0;
-      _frameGapsOver60ms = 0;
+      _lateFrames = 0;
     }
   }
 
@@ -286,7 +286,7 @@ class AudioService {
     if (_lastFrameTime != null) {
       final gapMs = now.difference(_lastFrameTime!).inMilliseconds;
       if (gapMs > _maxFrameGapMs) _maxFrameGapMs = gapMs;
-      if (gapMs > 60) _frameGapsOver60ms++;  // Expected 40ms, flag if > 60ms
+      if (gapMs > 30) _lateFrames++;  // Expected 20ms, flag if > 30ms
     }
     _lastFrameTime = now;
 
@@ -300,9 +300,9 @@ class AudioService {
       final pcm = _codec!.decode(opusData);
       _framesDecoded++;
 
-      // Sanity check: expected 1920 samples for 40ms @ 48kHz
-      if (pcm.length != 1920) {
-        print('[AUDIO] WARNING: Unexpected PCM length: ${pcm.length} (expected 1920)');
+      // Sanity check: expected 960 samples for 20ms @ 48kHz
+      if (pcm.length != 960) {
+        print('[AUDIO] WARNING: Unexpected PCM length: ${pcm.length} (expected 960)');
       }
 
       // Log first few frames and occasional samples for debugging
