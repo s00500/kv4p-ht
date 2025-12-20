@@ -5,6 +5,7 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter_sound/flutter_sound.dart';
 import 'package:opus_flutter/opus_flutter.dart' as opus_flutter;
 import 'package:opus_dart/opus_dart.dart' as opus_dart;
+import 'package:record/record.dart';
 import 'package:kv4p_ht/core/constants/audio_constants.dart';
 
 /// Audio statistics for debug display
@@ -41,6 +42,10 @@ class AudioService {
   bool _isPlaying = false;
 
   final FlutterSoundPlayer _player = FlutterSoundPlayer();
+  final AudioRecorder _recorder = AudioRecorder();
+  StreamSubscription<Uint8List>? _recordingSubscription;
+  Function(Uint8List)? _onOpusFrame;
+  final BytesBuilder _pcmBuffer = BytesBuilder(copy: false);
   OpusCodec? _codec;
 
   // Jitter buffer for smoothing audio playback
@@ -49,7 +54,7 @@ class AudioService {
   bool _isStartingPlayback = false;  // Guard against concurrent startPlayback calls
 
   // Pre-buffer threshold: accumulate this many frames before starting playback
-  // Keep minimal for real-time audio (2 frames = 80ms at 40ms/frame)
+  // Keep minimal for real-time audio (2 frames = 40ms at 20ms/frame)
   static const int _preBufferFrames = 2;
 
   // === DIAGNOSTIC COUNTERS ===
@@ -65,7 +70,7 @@ class AudioService {
   // Frame arrival timing diagnostics
   DateTime? _lastFrameTime;
   int _maxFrameGapMs = 0;
-  int _lateFrames = 0;  // Count gaps > 60ms (1.5x expected 40ms)
+  int _lateFrames = 0;  // Count gaps > 30ms (1.5x expected 20ms)
 
   final _audioStreamController = StreamController<Uint8List>.broadcast();
   final _statsController = StreamController<AudioStats>.broadcast();
@@ -124,17 +129,82 @@ class AudioService {
     print('[AudioService] Initialization complete');
   }
 
-  /// Start capturing microphone audio
-  /// TODO: Implement with proper audio recording library
-  Future<void> startRecording() async {
+  /// Start capturing microphone audio and encoding to Opus
+  /// [onOpusFrame] callback receives encoded Opus frames ready for transmission
+  Future<void> startRecording({required Function(Uint8List) onOpusFrame}) async {
     if (!_isInitialized || _isRecording) return;
-    _isRecording = true;
+
+    print('[AudioService] Starting recording...');
+    _onOpusFrame = onOpusFrame;
+    _pcmBuffer.clear();
+
+    try {
+      // Configure recorder for 16kHz mono PCM (matching Opus encoder settings)
+      final stream = await _recorder.startStream(RecordConfig(
+        encoder: AudioEncoder.pcm16bits,
+        sampleRate: AudioConstants.sampleRate,
+        numChannels: AudioConstants.channels,
+        bitRate: AudioConstants.sampleRate * AudioConstants.bitsPerSample,
+      ));
+
+      _isRecording = true;
+      print('[AudioService] Recording started at ${AudioConstants.sampleRate}Hz');
+
+      // Bytes per frame: 320 samples * 2 bytes per sample = 640 bytes
+      final bytesPerFrame = AudioConstants.opusFrameSize * 2;
+
+      _recordingSubscription = stream.listen(
+        (data) {
+          _pcmBuffer.add(data);
+
+          // Process complete frames
+          while (_pcmBuffer.length >= bytesPerFrame) {
+            final allBytes = _pcmBuffer.takeBytes();
+            final frameBytes = Uint8List.fromList(allBytes.sublist(0, bytesPerFrame));
+
+            // Put remaining bytes back
+            if (allBytes.length > bytesPerFrame) {
+              _pcmBuffer.add(allBytes.sublist(bytesPerFrame));
+            }
+
+            // Convert to Int16List and encode
+            final pcm = Int16List.view(frameBytes.buffer);
+            try {
+              final opus = _codec!.encode(pcm);
+              _onOpusFrame?.call(opus);
+            } catch (e) {
+              print('[AudioService] Encode error: $e');
+            }
+          }
+        },
+        onError: (error) {
+          print('[AudioService] Recording stream error: $error');
+        },
+        onDone: () {
+          print('[AudioService] Recording stream ended');
+        },
+      );
+    } catch (e) {
+      print('[AudioService] Failed to start recording: $e');
+      _isRecording = false;
+    }
   }
 
   /// Stop capturing microphone audio
   Future<void> stopRecording() async {
     if (!_isRecording) return;
+
+    print('[AudioService] Stopping recording...');
     _isRecording = false;
+
+    await _recordingSubscription?.cancel();
+    _recordingSubscription = null;
+    await _recorder.stop();
+
+    _onOpusFrame = null;
+    _pcmBuffer.clear();
+
+    print('[AudioService] Recording stopped');
   }
 
   /// Start playing audio stream
@@ -149,14 +219,14 @@ class AudioService {
 
     try {
       // Use buffer for smoother playback
-      // 8kHz * 1 channel * 2 bytes * 1.0s = 16000 bytes for 1 second buffer
+      // 16kHz * 1 channel * 2 bytes * 1.0s = 32000 bytes for 1 second buffer
       // This provides enough headroom to absorb BLE timing variations
       await _player.startPlayerFromStream(
         codec: Codec.pcm16,
         sampleRate: AudioConstants.sampleRate,
         numChannels: AudioConstants.channels,
         interleaved: true,
-        bufferSize: 16000,
+        bufferSize: 32000,
       );
 
       // Pre-fill the player buffer with queued frames before marking as playing
@@ -286,7 +356,7 @@ class AudioService {
     if (_lastFrameTime != null) {
       final gapMs = now.difference(_lastFrameTime!).inMilliseconds;
       if (gapMs > _maxFrameGapMs) _maxFrameGapMs = gapMs;
-      if (gapMs > 60) _lateFrames++;  // Expected 40ms, flag if > 60ms
+      if (gapMs > 30) _lateFrames++;  // Expected 20ms, flag if > 30ms
     }
     _lastFrameTime = now;
 
@@ -300,9 +370,9 @@ class AudioService {
       final pcm = _codec!.decode(opusData);
       _framesDecoded++;
 
-      // Sanity check: expected 320 samples for 40ms @ 8kHz
-      if (pcm.length != 320) {
-        print('[AUDIO] WARNING: Unexpected PCM length: ${pcm.length} (expected 320)');
+      // Sanity check: expected 320 samples for 20ms @ 16kHz
+      if (pcm.length != AudioConstants.opusFrameSize) {
+        print('[AUDIO] WARNING: Unexpected PCM length: ${pcm.length} (expected ${AudioConstants.opusFrameSize})');
       }
 
       // Log first few frames and occasional samples for debugging
@@ -371,6 +441,7 @@ class AudioService {
     await stopRecording();
     await stopPlayback();
     await _player.closePlayer();
+    _recorder.dispose();
     await _audioStreamController.close();
     await _statsController.close();
     _codec?.dispose();
@@ -400,7 +471,7 @@ class OpusCodec {
     _encoder = opus_dart.SimpleOpusEncoder(
       sampleRate: sampleRate,
       channels: channels,
-      application: opus_dart.Application.audio,
+      application: opus_dart.Application.voip,  // VOIP mode optimized for voice
     );
 
     _isInitialized = true;

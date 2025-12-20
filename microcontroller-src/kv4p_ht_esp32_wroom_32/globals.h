@@ -26,9 +26,9 @@ enum RfModuleType {
   RF_SA818_UHF = 1,
 };
 
-// Audio sampling rate - 8kHz is sufficient for voice/radio (telephone quality)
-// Lower rate = less BLE bandwidth required = fewer underruns
-#define AUDIO_SAMPLE_RATE 8000
+// Audio sampling rate - 16kHz for voice/radio (matching espwalkie proven config)
+// Higher rate = better voice quality, proven to work reliably with BLE
+#define AUDIO_SAMPLE_RATE 16000
 
 // Maximum length of the frame
 #define PROTO_MTU 2048

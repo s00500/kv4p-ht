@@ -24,6 +24,7 @@ dependencies:
   opus_flutter: ^3.0.0
   opus_dart: ^3.0.0
   flutter_sound: ^9.2.13
+  record: ^6.0.0  # Microphone recording (latest stable)
 
   # Database
   drift: ^2.22.1

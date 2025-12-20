@@ -78,17 +78,19 @@ Boost gain(16.0);
 DCOffsetRemover dcOffsetRemover(DECAY_TIME, AUDIO_SAMPLE_RATE);
 
 // Configure encoder settings (actual init happens via rxOut.begin)
+// Using espwalkie-proven settings for reliable BLE audio streaming
 void initRxCodec() {
   Serial.printf("[RX] initRxCodec called, free heap: %d\n", ESP.getFreeHeap());
   // Just configure - don't call begin() here, let EncodedAudioStream handle it
   rxEnc.setAudioInfo(rxInfo);
   auto &encoderConfig = rxEnc.config();
-  // Use restricted low delay mode - avoids SILK pitch analysis that causes alignment crash
-  encoderConfig.application = OPUS_APPLICATION_RESTRICTED_LOWDELAY;
-  encoderConfig.frame_sizes_ms_x2 = OPUS_FRAMESIZE_40_MS;
-  encoderConfig.bitrate = 12000;  // 12 kbps fixed bitrate
-  encoderConfig.vbr = 0;  // Disable VBR
-  encoderConfig.max_bandwidth = OPUS_BANDWIDTH_NARROWBAND;
+  // Use VOIP mode optimized for voice (espwalkie-proven)
+  encoderConfig.application = OPUS_APPLICATION_VOIP;
+  encoderConfig.frame_sizes_ms_x2 = OPUS_FRAMESIZE_20_MS;  // 20ms frames for lower latency
+  encoderConfig.bitrate = 8000;  // 8 kbps VBR target (espwalkie setting)
+  encoderConfig.vbr = 1;  // Enable VBR for better quality at low bitrate
+  encoderConfig.max_bandwidth = OPUS_BANDWIDTH_WIDEBAND;  // 16kHz bandwidth
+  encoderConfig.complexity = 3;  // Low complexity for ESP32 performance
 }
 
 inline void injectADCBias() {
