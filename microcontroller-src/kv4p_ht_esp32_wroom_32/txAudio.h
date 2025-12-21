@@ -19,81 +19,83 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <Arduino.h>
 #include <AudioTools.h>
-#include <AudioTools/AudioCodecs/CodecOpus.h>
 #include <esp_task_wdt.h>
 #include "globals.h"
 #include "protocol.h"
+#include "opus_codec.h"
 
-// Original architecture with EncodedAudioStream
+// TX audio state
 bool txStreamConfigured = false;
-I2SStream out;
+I2SStream i2sOutput;
 AudioInfo txInfo(AUDIO_SAMPLE_RATE, 1, 16);
-OpusAudioDecoder txDec;
-EncodedAudioStream txOut(&out, &txDec);
 
 // Tx runaway detection stuff
 uint32_t txStartTime = -1;
 const uint16_t RUNAWAY_TX_SEC = 200;
 
-// Configure decoder settings (actual init happens via txOut.begin)
-void initTxCodec() {
-  Serial.printf("[TX] initTxCodec called, free heap: %d\n", ESP.getFreeHeap());
-  // Just configure - don't call begin() here, let EncodedAudioStream handle it
-  txDec.setAudioInfo(txInfo);
-  auto &decoderConfig = txDec.config();
-  decoderConfig.max_buffer_write_size = PROTO_MTU;
-}
+// Aligned PCM buffer for decoded audio
+static int16_t __attribute__((aligned(4))) txPcmBuffer[OPUS_FRAME_SIZE];
 
 void initI2STx() {
   Serial.printf("[TX] initI2STx starting, free heap: %d\n", ESP.getFreeHeap());
 
-  auto config = out.defaultConfig(TX_MODE);
+  // Initialize Opus decoder if not already done
+  if (!initOpusDecoder()) {
+    Serial.println("[TX] ERROR: Failed to initialize Opus decoder");
+    return;
+  }
+
+  // Configure I2S output for PDM
+  auto config = i2sOutput.defaultConfig(TX_MODE);
   config.copyFrom(txInfo);
   config.pin_data = hw.pins.pinAudioOut;
   config.pin_ws = 27;
   config.use_apll = true;
   config.auto_clear = false;
   config.signal_type = PDM;
-  out.begin(config);
+
+  i2sOutput.begin(config);
   Serial.println("[TX] I2S output started");
 
-  // Only initialize txOut once (decoder stays alive between mode switches)
-  if (!txStreamConfigured) {
-    // Configure decoder settings before first txOut.begin()
-    initTxCodec();
-    Serial.println("[TX] Starting encoded input stream (first time)...");
-    txOut.begin(txInfo);
-    txStreamConfigured = true;
-  } else {
-    Serial.println("[TX] Encoded input stream already configured");
-  }
-
   i2s_zero_dma_buffer(I2S_NUM_0);
+  txStreamConfigured = true;
+
   Serial.printf("[TX] initI2STx complete, free heap: %d\n", ESP.getFreeHeap());
 }
 
 void endI2STx() {
   if (txStreamConfigured) {
-    Serial.println("[TX] Pausing TX audio (keeping decoder alive)...");
-    // Set pin to INPUT before stopping I2S to avoid end-of-TX click.
+    Serial.println("[TX] Pausing TX audio...");
+    // Set pin to INPUT before stopping I2S to avoid end-of-TX click
     pinMode(hw.pins.pinAudioOut, INPUT);
-    // Don't end txOut - keep decoder allocated to avoid fragmentation
-    // Just stop the I2S output
-    out.end();
+    i2sOutput.end();
     Serial.printf("[TX] TX audio paused, free heap: %d\n", ESP.getFreeHeap());
   }
-  // Note: txStreamConfigured stays true so we don't reinit txOut
+  // Note: Keep decoder alive to avoid heap fragmentation
 }
 
-void processTxAudio(uint8_t *src, size_t len) {
-  if (!txStreamConfigured) return;
-
-  size_t totalWritten = 0;
-  while (totalWritten < len) {
-    size_t written = txOut.write(src + totalWritten, len - totalWritten);
-    totalWritten += written;
-    esp_task_wdt_reset();
+// Process incoming Opus audio data from BLE
+void processTxAudio(uint8_t *opusData, size_t opusLen) {
+  if (!txStreamConfigured) {
+    return;
   }
+
+  // Decode Opus to PCM
+  int decodedSamples = decodeOpusFrame(opusData, opusLen, txPcmBuffer, OPUS_FRAME_SIZE);
+
+  if (decodedSamples > 0) {
+    // Write PCM to I2S output
+    size_t bytesToWrite = decodedSamples * sizeof(int16_t);
+    size_t bytesWritten = 0;
+
+    while (bytesWritten < bytesToWrite) {
+      size_t written = i2sOutput.write((uint8_t*)(txPcmBuffer) + bytesWritten, bytesToWrite - bytesWritten);
+      bytesWritten += written;
+      esp_task_wdt_reset();
+    }
+  }
+
+  esp_task_wdt_reset();
 }
 
 void inline txAudioLoop() {
