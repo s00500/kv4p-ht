@@ -38,6 +38,12 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   AudioStats? _lastStats;
   bool _showDebugHud = true;  // Toggle for debug HUD
 
+  // Reconnect state
+  bool _isReconnecting = false;
+  int _reconnectAttempt = 0;
+  bool _reconnectFailed = false;
+  static const int _maxReconnectAttempts = 3;
+
   @override
   void initState() {
     super.initState();
@@ -184,6 +190,70 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     widget.onDisconnect();
   }
 
+  Future<void> _attemptReconnect() async {
+    final bleManager = ref.read(bleManagerProvider);
+    final deviceId = bleManager.lastConnectedDeviceId;
+    if (deviceId == null) return;
+
+    setState(() {
+      _isReconnecting = true;
+      _reconnectFailed = false;
+      _reconnectAttempt++;
+    });
+
+    try {
+      await bleManager.connect(deviceId);
+
+      // Wait for connection with timeout
+      await for (final status in bleManager.connectionState.timeout(
+        const Duration(seconds: 10),
+        onTimeout: (sink) => sink.close(),
+      )) {
+        if (status == BleConnectionStatus.connected) {
+          // Re-initialize radio
+          final radioService = ref.read(radioServiceProvider);
+          final version = await radioService.initialize(isHighPower: true);
+          if (version != null) {
+            await radioService.enableSMeter(true);
+            // Re-initialize audio
+            await _initAudio();
+            setState(() {
+              _isReconnecting = false;
+              _reconnectAttempt = 0;
+              _reconnectFailed = false;
+            });
+            return; // Success!
+          }
+          break;
+        }
+        if (status == BleConnectionStatus.error ||
+            status == BleConnectionStatus.disconnected) {
+          break;
+        }
+      }
+    } catch (e) {
+      // Timeout or other error
+    }
+
+    // Failed - check if we should retry
+    if (_reconnectAttempt < _maxReconnectAttempts) {
+      await Future.delayed(const Duration(milliseconds: 500));
+      _attemptReconnect(); // Retry
+    } else {
+      setState(() {
+        _isReconnecting = false;
+        _reconnectFailed = true;
+      });
+    }
+  }
+
+  void _resetReconnectState() {
+    setState(() {
+      _reconnectAttempt = 0;
+      _reconnectFailed = false;
+    });
+  }
+
   @override
   void dispose() {
     _audioSubscription?.cancel();
@@ -233,7 +303,19 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
         child: Column(
           children: [
             // Connection status indicator
-            _ConnectionStatusBar(isConnected: isConnected),
+            _ConnectionStatusBar(
+              isConnected: isConnected,
+              isReconnecting: _isReconnecting,
+              reconnectAttempt: _reconnectAttempt,
+              maxAttempts: _maxReconnectAttempts,
+              reconnectFailed: _reconnectFailed,
+              onReconnect: _attemptReconnect,
+              onTryAgain: () {
+                _resetReconnectState();
+                _attemptReconnect();
+              },
+              onGoBack: widget.onDisconnect,
+            ),
 
             // Frequency display
             Padding(
@@ -308,22 +390,153 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
 
 class _ConnectionStatusBar extends StatelessWidget {
   final bool isConnected;
+  final bool isReconnecting;
+  final int reconnectAttempt;
+  final int maxAttempts;
+  final bool reconnectFailed;
+  final VoidCallback onReconnect;
+  final VoidCallback onTryAgain;
+  final VoidCallback onGoBack;
 
-  const _ConnectionStatusBar({required this.isConnected});
+  const _ConnectionStatusBar({
+    required this.isConnected,
+    required this.isReconnecting,
+    required this.reconnectAttempt,
+    required this.maxAttempts,
+    required this.reconnectFailed,
+    required this.onReconnect,
+    required this.onTryAgain,
+    required this.onGoBack,
+  });
 
   @override
   Widget build(BuildContext context) {
+    // Connected state
+    if (isConnected) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        color: Colors.green,
+        child: const Text(
+          'Connected',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      );
+    }
+
+    // Reconnecting state
+    if (isReconnecting) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+        color: Colors.orange,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              'Reconnecting... ($reconnectAttempt/$maxAttempts)',
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Failed after max attempts
+    if (reconnectFailed) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 16),
+        color: Colors.red,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Text(
+              'Reconnect Failed',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(width: 12),
+            TextButton(
+              onPressed: onTryAgain,
+              style: TextButton.styleFrom(
+                backgroundColor: Colors.white24,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text(
+                'Try Again',
+                style: TextStyle(color: Colors.white, fontSize: 12),
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: onGoBack,
+              style: TextButton.styleFrom(
+                backgroundColor: Colors.white24,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text(
+                'Go Back',
+                style: TextStyle(color: Colors.white, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Disconnected state (show reconnect button)
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      color: isConnected ? Colors.green : Colors.red,
-      child: Text(
-        isConnected ? 'Connected' : 'Disconnected',
-        textAlign: TextAlign.center,
-        style: const TextStyle(
-          color: Colors.white,
-          fontWeight: FontWeight.bold,
-        ),
+      padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 16),
+      color: Colors.red,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Text(
+            'Disconnected',
+            style: TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(width: 12),
+          TextButton(
+            onPressed: onReconnect,
+            style: TextButton.styleFrom(
+              backgroundColor: Colors.white24,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text(
+              'Reconnect',
+              style: TextStyle(color: Colors.white, fontSize: 12),
+            ),
+          ),
+        ],
       ),
     );
   }

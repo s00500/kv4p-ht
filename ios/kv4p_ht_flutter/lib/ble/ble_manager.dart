@@ -17,7 +17,7 @@ class BleManager {
   QualifiedCharacteristic? _rxCharacteristic;
   QualifiedCharacteristic? _txCharacteristic;
 
-  String? _connectedDeviceId;
+  String? _lastConnectedDeviceId; // Persists after disconnect for reconnection
   int _mtu = 23; // Default BLE MTU
 
   final _connectionStateController =
@@ -41,6 +41,9 @@ class BleManager {
   /// Current MTU
   int get mtu => _mtu;
 
+  /// Last connected device ID (persists after disconnect for reconnection)
+  String? get lastConnectedDeviceId => _lastConnectedDeviceId;
+
   /// Service UUID for filtering
   Uuid get serviceUuid => Uuid.parse(BleConstants.serviceUuid);
 
@@ -52,7 +55,7 @@ class BleManager {
     }
 
     _updateStatus(BleConnectionStatus.connecting);
-    _connectedDeviceId = deviceId;
+    _lastConnectedDeviceId = deviceId; // Save for reconnection
 
     _connectionSubscription?.cancel();
     _connectionSubscription = _ble
@@ -140,7 +143,7 @@ class BleManager {
     _notificationSubscription = null;
     _rxCharacteristic = null;
     _txCharacteristic = null;
-    _connectedDeviceId = null;
+    // Note: _lastConnectedDeviceId is NOT cleared here to enable reconnection
     _mtu = 23;
     _updateStatus(BleConnectionStatus.disconnected);
   }
