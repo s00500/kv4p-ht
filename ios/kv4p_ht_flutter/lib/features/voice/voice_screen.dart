@@ -36,7 +36,7 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   StreamSubscription<AudioStats>? _statsSubscription;
   late AudioService _audioService;
   AudioStats? _lastStats;
-  bool _showDebugHud = true;  // Toggle for debug HUD
+  bool _showDebugHud = false;  // Toggle for debug HUD (tap to show)
 
   // Reconnect state
   bool _isReconnecting = false;

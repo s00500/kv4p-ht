@@ -296,8 +296,11 @@ class AudioService {
           await _player.feedUint8FromStream(combineBuffer.takeBytes());
         }
       } else {
-        // UNDERRUN: queue empty while playing
-        _underrunCount++;
+        // Only count as underrun if we're not recording (TX mode)
+        // During TX, empty queue is expected - no incoming audio
+        if (!_isRecording) {
+          _underrunCount++;
+        }
         // Wait briefly before checking again
         await Future.delayed(const Duration(milliseconds: 1));
       }
