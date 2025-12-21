@@ -36,7 +36,11 @@ const uint16_t RUNAWAY_TX_SEC = 200;
 // Aligned PCM buffer for decoded audio
 static int16_t __attribute__((aligned(4))) txPcmBuffer[OPUS_FRAME_SIZE];
 
+// Frame counter for debug logging
+static uint32_t txFrameCount = 0;
+
 void initI2STx() {
+  txFrameCount = 0;  // Reset frame counter for new TX session
   Serial.printf("[TX] initI2STx starting, free heap: %d\n", ESP.getFreeHeap());
 
   // Initialize Opus decoder if not already done
@@ -77,11 +81,23 @@ void endI2STx() {
 // Process incoming Opus audio data from BLE
 void processTxAudio(uint8_t *opusData, size_t opusLen) {
   if (!txStreamConfigured) {
+    Serial.printf("[TX] Not configured, dropping frame (opusLen=%d)\n", opusLen);
     return;
   }
 
   // Decode Opus to PCM
   int decodedSamples = decodeOpusFrame(opusData, opusLen, txPcmBuffer, OPUS_FRAME_SIZE);
+
+  txFrameCount++;
+  if (txFrameCount <= 5 || txFrameCount % 50 == 0) {
+    // Log first few frames and then periodically
+    int16_t maxAmp = 0;
+    for (int i = 0; i < min(decodedSamples, 320); i++) {
+      if (abs(txPcmBuffer[i]) > maxAmp) maxAmp = abs(txPcmBuffer[i]);
+    }
+    Serial.printf("[TX] Frame %d: opus=%d bytes, decoded=%d samples, maxAmp=%d\n",
+                  txFrameCount, opusLen, decodedSamples, maxAmp);
+  }
 
   if (decodedSamples > 0) {
     // Write PCM to I2S output
