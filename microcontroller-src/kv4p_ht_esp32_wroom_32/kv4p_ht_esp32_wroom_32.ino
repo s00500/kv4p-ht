@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "transport_usb.h"
 #include "transport_ble.h"
 #include "protocol.h"
+#include "opus_codec.h"
 #include "rxAudio.h"
 #include "txAudio.h"
 #include "buttons.h"
@@ -97,9 +98,17 @@ void setup() {
   Serial.println("[BOOT] boardSetup done");
   Serial.flush();
 
-  // Audio codecs will be initialized on first use (RX/TX mode)
-  // Once initialized, they stay allocated to avoid heap fragmentation
-  Serial.println("[BOOT] Audio codecs will init on first use (and stay allocated)");
+  // Pre-allocate BOTH Opus encoder and decoder NOW, before BLE and other
+  // allocations fragment the heap. This ensures contiguous memory blocks.
+  Serial.printf("[BOOT] Pre-allocating Opus codecs, free heap: %d\n", ESP.getFreeHeap());
+  Serial.flush();
+  if (!initOpusEncoder()) {
+    Serial.println("[BOOT] ERROR: Failed to pre-allocate Opus encoder!");
+  }
+  if (!initOpusDecoder()) {
+    Serial.println("[BOOT] ERROR: Failed to pre-allocate Opus decoder!");
+  }
+  Serial.printf("[BOOT] Opus codecs allocated, free heap: %d\n", ESP.getFreeHeap());
   Serial.flush();
 
   // Initialize USB transport first (handles Serial setup for logging)

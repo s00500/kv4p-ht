@@ -18,13 +18,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #pragma once
 
 #include "transport.h"
-#include <BLEDevice.h>
-#include <BLEServer.h>
-#include <BLEUtils.h>
-#include <BLE2902.h>
+#include <NimBLEDevice.h>
 #include <esp_task_wdt.h>
-#include <esp_gap_ble_api.h>
-#include <queue>
 
 // KV4P BLE Service and Characteristic UUIDs
 #define KV4P_SERVICE_UUID "12345678-1234-5678-1234-56789abcdef0"
@@ -51,23 +46,24 @@ static BLETransport *g_bleTransport = nullptr;
 /**
  * BLE Server callbacks for connection/disconnection events
  */
-class BLEServerCallbacksImpl : public BLEServerCallbacks {
+class BLEServerCallbacksImpl : public NimBLEServerCallbacks {
 public:
-  void onConnect(BLEServer *pServer, esp_ble_gatts_cb_param_t *param) override;
-  void onDisconnect(BLEServer *pServer) override;
-  void onMtuChanged(BLEServer *pServer, esp_ble_gatts_cb_param_t *param) override;
+  void onConnect(NimBLEServer *pServer, ble_gap_conn_desc *desc) override;
+  void onDisconnect(NimBLEServer *pServer, ble_gap_conn_desc *desc) override;
+  void onMTUChange(uint16_t MTU, ble_gap_conn_desc *desc) override;
 };
 
 /**
  * BLE Characteristic callbacks for RX data
  */
-class BLERxCallbacksImpl : public BLECharacteristicCallbacks {
+class BLERxCallbacksImpl : public NimBLECharacteristicCallbacks {
 public:
-  void onWrite(BLECharacteristic *pCharacteristic) override;
+  void onWrite(NimBLECharacteristic *pCharacteristic, ble_gap_conn_desc *desc) override;
 };
 
 /**
- * BLE Transport implementation using ESP32 BLE Arduino library.
+ * BLE Transport implementation using NimBLE-Arduino (ESP-IDF NimBLE stack).
+ * Much more memory-efficient than the default Arduino BLE library.
  * Implements GATT server with RX (write) and TX (notify) characteristics.
  */
 class BLETransport : public Transport {
@@ -82,6 +78,7 @@ public:
                    _connected(false),
                    _initialized(false),
                    _mtu(23),  // Default BLE MTU
+                   _connHandle(BLE_HS_CONN_HANDLE_NONE),
                    _rxReadIdx(0),
                    _rxWriteIdx(0) {
     g_bleTransport = this;
@@ -95,14 +92,19 @@ public:
   void begin() override {
     if (_initialized) return;
 
-    // Initialize BLE
-    BLEDevice::init(BLE_DEVICE_NAME);
+    Serial.printf("[BLE] NimBLE init starting, free heap: %d\n", ESP.getFreeHeap());
+
+    // Initialize NimBLE
+    NimBLEDevice::init(BLE_DEVICE_NAME);
 
     // Set MTU
-    BLEDevice::setMTU(BLE_DEFAULT_MTU);
+    NimBLEDevice::setMTU(BLE_DEFAULT_MTU);
+
+    // Set power level for good range
+    NimBLEDevice::setPower(ESP_PWR_LVL_P9);
 
     // Create BLE Server
-    _server = BLEDevice::createServer();
+    _server = NimBLEDevice::createServer();
     _server->setCallbacks(new BLEServerCallbacksImpl());
 
     // Create BLE Service
@@ -111,38 +113,38 @@ public:
     // Create RX Characteristic (phone writes to ESP32)
     _rxChar = _service->createCharacteristic(
       KV4P_RX_CHAR_UUID,
-      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
+      NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
     _rxChar->setCallbacks(new BLERxCallbacksImpl());
 
     // Create TX Characteristic (ESP32 notifies phone)
+    // NimBLE automatically handles the CCCD (2902) descriptor for notify
     _txChar = _service->createCharacteristic(
       KV4P_TX_CHAR_UUID,
-      BLECharacteristic::PROPERTY_NOTIFY | BLECharacteristic::PROPERTY_READ);
-    // Add CCCD descriptor for notifications
-    _txChar->addDescriptor(new BLE2902());
+      NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ);
 
     // Start service
     _service->start();
 
     // Start advertising
-    BLEAdvertising *pAdvertising = BLEDevice::getAdvertising();
+    NimBLEAdvertising *pAdvertising = NimBLEDevice::getAdvertising();
     pAdvertising->addServiceUUID(KV4P_SERVICE_UUID);
     pAdvertising->setScanResponse(true);
-    pAdvertising->setMinPreferred(BLE_CONN_INT_MIN);  // 7.5ms connection interval
-    pAdvertising->setMaxPreferred(BLE_CONN_INT_MAX);  // 10ms connection interval
-    BLEDevice::startAdvertising();
+    pAdvertising->setMinPreferred(BLE_CONN_INT_MIN);
+    pAdvertising->setMaxPreferred(BLE_CONN_INT_MAX);
+    pAdvertising->start();
 
     _initialized = true;
+    Serial.printf("[BLE] NimBLE init complete, free heap: %d\n", ESP.getFreeHeap());
   }
 
   void end() override {
     if (!_initialized) return;
 
-    BLEDevice::stopAdvertising();
-    if (_server) {
-      _server->disconnect(_server->getConnId());
+    NimBLEDevice::stopAdvertising();
+    if (_server && _connHandle != BLE_HS_CONN_HANDLE_NONE) {
+      _server->disconnect(_connHandle);
     }
-    BLEDevice::deinit(true);
+    NimBLEDevice::deinit(true);
 
     _server      = nullptr;
     _service     = nullptr;
@@ -150,6 +152,7 @@ public:
     _txChar      = nullptr;
     _connected   = false;
     _initialized = false;
+    _connHandle  = BLE_HS_CONN_HANDLE_NONE;
   }
 
   size_t write(const uint8_t *data, size_t len) override {
@@ -164,11 +167,11 @@ public:
     size_t sent = 0;
     while (sent < len) {
       size_t toSend = min(chunkSize, len - sent);
-      _txChar->setValue((uint8_t *)(data + sent), toSend);
+      _txChar->setValue(data + sent, toSend);
       _txChar->notify();
       sent += toSend;
 
-      // Feed watchdog during long transfers (no delay - BLE handles flow control)
+      // Feed watchdog during long transfers
       if (sent < len) {
         esp_task_wdt_reset();
       }
@@ -208,18 +211,20 @@ public:
   }
 
   // Called by BLE callbacks
-  void onConnect() {
+  void onConnect(uint16_t connHandle) {
     _connected = true;
+    _connHandle = connHandle;
   }
 
   void onDisconnect() {
     _connected = false;
+    _connHandle = BLE_HS_CONN_HANDLE_NONE;
     // Clear RX buffer on disconnect
     _rxReadIdx  = 0;
     _rxWriteIdx = 0;
     // Restart advertising
     if (_initialized) {
-      BLEDevice::startAdvertising();
+      NimBLEDevice::startAdvertising();
     }
   }
 
@@ -243,14 +248,19 @@ public:
     }
   }
 
+  NimBLEServer* getServer() {
+    return _server;
+  }
+
 private:
-  BLEServer *_server;
-  BLEService *_service;
-  BLECharacteristic *_rxChar;
-  BLECharacteristic *_txChar;
+  NimBLEServer *_server;
+  NimBLEService *_service;
+  NimBLECharacteristic *_rxChar;
+  NimBLECharacteristic *_txChar;
   bool _connected;
   bool _initialized;
   uint16_t _mtu;
+  uint16_t _connHandle;
 
   // Ring buffer for received data
   uint8_t _rxBuffer[BLE_RX_BUFFER_SIZE];
@@ -259,58 +269,45 @@ private:
 };
 
 // BLE Server Callbacks Implementation
-void BLEServerCallbacksImpl::onConnect(BLEServer *pServer, esp_ble_gatts_cb_param_t *param) {
+void BLEServerCallbacksImpl::onConnect(NimBLEServer *pServer, ble_gap_conn_desc *desc) {
   Serial.println("[BLE] Client connected");
   if (g_bleTransport) {
-    g_bleTransport->onConnect();
+    g_bleTransport->onConnect(desc->conn_handle);
   }
 
   // Request faster connection parameters for low-latency audio
-  esp_ble_conn_update_params_t conn_params;
-  memset(&conn_params, 0, sizeof(conn_params));
+  pServer->updateConnParams(
+    desc->conn_handle,
+    BLE_CONN_INT_MIN,   // min interval (units of 1.25ms)
+    BLE_CONN_INT_MAX,   // max interval
+    BLE_CONN_LATENCY,   // latency
+    BLE_CONN_TIMEOUT    // timeout (units of 10ms)
+  );
 
-  // Copy peer address from connection parameters
-  memcpy(conn_params.bda, param->connect.remote_bda, sizeof(esp_bd_addr_t));
-
-  conn_params.min_int = BLE_CONN_INT_MIN;  // 7.5ms
-  conn_params.max_int = BLE_CONN_INT_MAX;  // 10ms
-  conn_params.latency = BLE_CONN_LATENCY;  // 0
-  conn_params.timeout = BLE_CONN_TIMEOUT;  // 1000ms
-
-  // Small delay to let connection stabilize
-  delay(50);
-
-  esp_err_t err = esp_ble_gap_update_conn_params(&conn_params);
-  Serial.printf("[BLE] Connection param update requested: %s (min=%.1fms, max=%.1fms)\n",
-                err == ESP_OK ? "OK" : "FAILED",
+  Serial.printf("[BLE] Connection param update requested (min=%.1fms, max=%.1fms)\n",
                 BLE_CONN_INT_MIN * 1.25, BLE_CONN_INT_MAX * 1.25);
 }
 
-void BLEServerCallbacksImpl::onDisconnect(BLEServer *pServer) {
-  Serial.println("[BLE] Client DISCONNECTED!");
+void BLEServerCallbacksImpl::onDisconnect(NimBLEServer *pServer, ble_gap_conn_desc *desc) {
+  Serial.printf("[BLE] Client disconnected\n");
   if (g_bleTransport) {
     g_bleTransport->onDisconnect();
   }
 }
 
-void BLEServerCallbacksImpl::onMtuChanged(BLEServer *pServer, esp_ble_gatts_cb_param_t *param) {
-  Serial.println("[BLE] MTU changed callback");
-  // Use pServer to get MTU instead of param to avoid potential issues
-  if (g_bleTransport && pServer != nullptr) {
-    uint16_t mtu = pServer->getPeerMTU(pServer->getConnId());
-    Serial.printf("[BLE] MTU: %d\n", mtu);
-    if (mtu > 0) {
-      g_bleTransport->onMtuChanged(mtu);
-    }
+void BLEServerCallbacksImpl::onMTUChange(uint16_t MTU, ble_gap_conn_desc *desc) {
+  Serial.printf("[BLE] MTU changed to: %d\n", MTU);
+  if (g_bleTransport) {
+    g_bleTransport->onMtuChanged(MTU);
   }
 }
 
 // BLE RX Characteristic Callbacks Implementation
-void BLERxCallbacksImpl::onWrite(BLECharacteristic *pCharacteristic) {
+void BLERxCallbacksImpl::onWrite(NimBLECharacteristic *pCharacteristic, ble_gap_conn_desc *desc) {
   if (g_bleTransport) {
     std::string value = pCharacteristic->getValue();
     if (value.length() > 0) {
-      g_bleTransport->onRxData((const uint8_t *)value.data(), value.length());
+      g_bleTransport->onRxData((const uint8_t*)value.data(), value.length());
     }
   }
 }
