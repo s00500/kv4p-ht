@@ -1,6 +1,9 @@
 import 'dart:typed_data';
 import 'package:kv4p_ht/core/constants/protocol_constants.dart';
 
+/// Set to true to enable verbose logging for debugging
+const bool _kDebugLogging = false;
+
 /// Callback for received commands
 typedef CommandCallback = void Function(ReceiveCommand command, Uint8List params);
 
@@ -77,7 +80,7 @@ class FrameParser {
   void _executeCommand() {
     final cmd = ReceiveCommand.fromValue(_command);
     // Only log non-routine commands (skip windowUpdate, rxAudio, sMeterReport)
-    if (cmd != null && cmd != ReceiveCommand.windowUpdate &&
+    if (_kDebugLogging && cmd != null && cmd != ReceiveCommand.windowUpdate &&
         cmd != ReceiveCommand.rxAudio && cmd != ReceiveCommand.sMeterReport) {
       print('[PARSER] Executing command: $_command (${cmd.name}), paramLen: $_commandParamLen');
     }
@@ -85,7 +88,7 @@ class FrameParser {
       final params = Uint8List.sublistView(_commandParams, 0, _commandParamLen);
       onCommand(cmd, Uint8List.fromList(params));
     } else {
-      print('[PARSER] Unknown command value: $_command');
+      if (_kDebugLogging) print('[PARSER] Unknown command value: $_command');
     }
   }
 

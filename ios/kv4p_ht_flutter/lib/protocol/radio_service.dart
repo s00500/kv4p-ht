@@ -8,6 +8,9 @@ import 'package:kv4p_ht/data/models/radio_state.dart';
 import 'package:kv4p_ht/protocol/frame_parser.dart';
 import 'package:kv4p_ht/protocol/protocol_sender.dart';
 
+/// Set to true to enable verbose logging for debugging
+const bool _kDebugLogging = false;
+
 /// Main radio service that coordinates BLE, protocol, and radio state
 class RadioService {
   final BleManager _bleManager;
@@ -76,9 +79,9 @@ class RadioService {
   /// Initialize radio connection after BLE connect
   /// Performs handshake: wait for HELLO, send CONFIG, wait for VERSION
   Future<FirmwareVersion?> initialize({bool isHighPower = true}) async {
-    print('[RADIO] Initialize called, isConnected: ${_bleManager.isConnected}');
+    if (_kDebugLogging) print('[RADIO] Initialize called, isConnected: ${_bleManager.isConnected}');
     if (!_bleManager.isConnected) {
-      print('[RADIO] Not connected, returning null');
+      if (_kDebugLogging) print('[RADIO] Not connected, returning null');
       return null;
     }
 
@@ -88,31 +91,31 @@ class RadioService {
 
     // Wait for HELLO (ESP32 sends this on connect)
     // Timeout after 2 seconds if no HELLO
-    print('[RADIO] Waiting 2s for HELLO...');
+    if (_kDebugLogging) print('[RADIO] Waiting 2s for HELLO...');
     await Future.delayed(const Duration(seconds: 2));
 
-    print('[RADIO] receivedHello: $_receivedHello');
+    if (_kDebugLogging) print('[RADIO] receivedHello: $_receivedHello');
     if (!_receivedHello) {
       // Try anyway - some firmware versions don't send HELLO
-      print('[RADIO] No HELLO received, continuing anyway');
+      if (_kDebugLogging) print('[RADIO] No HELLO received, continuing anyway');
     }
 
     // Send STOP then CONFIG
-    print('[RADIO] Sending STOP command');
+    if (_kDebugLogging) print('[RADIO] Sending STOP command');
     await _sender.stop();
     await Future.delayed(const Duration(milliseconds: 100));
-    print('[RADIO] Sending CONFIG command (isHighPower: $isHighPower)');
+    if (_kDebugLogging) print('[RADIO] Sending CONFIG command (isHighPower: $isHighPower)');
     await _sender.sendConfig(isHighPower);
 
     // Wait for VERSION response (timeout 60 seconds for radio init)
-    print('[RADIO] Waiting for VERSION response (60s timeout)...');
+    if (_kDebugLogging) print('[RADIO] Waiting for VERSION response (60s timeout)...');
     try {
       final version = await _versionCompleter!.future
           .timeout(const Duration(seconds: 60));
-      print('[RADIO] VERSION received: $version');
+      if (_kDebugLogging) print('[RADIO] VERSION received: $version');
       return version;
     } on TimeoutException {
-      print('[RADIO] VERSION timeout!');
+      if (_kDebugLogging) print('[RADIO] VERSION timeout!');
       return null;
     }
   }
@@ -218,26 +221,26 @@ class RadioService {
 
   void _handleCommand(ReceiveCommand command, Uint8List params) {
     // Only log non-routine commands
-    if (command != ReceiveCommand.windowUpdate &&
+    if (_kDebugLogging && command != ReceiveCommand.windowUpdate &&
         command != ReceiveCommand.rxAudio &&
         command != ReceiveCommand.sMeterReport) {
       print('[RADIO] _handleCommand: ${command.name}, params.length: ${params.length}');
     }
     switch (command) {
       case ReceiveCommand.hello:
-        print('[RADIO] HELLO received!');
+        if (_kDebugLogging) print('[RADIO] HELLO received!');
         _receivedHello = true;
         break;
 
       case ReceiveCommand.version:
-        print('[RADIO] VERSION received, parsing...');
+        if (_kDebugLogging) print('[RADIO] VERSION received, parsing...');
         try {
           _firmwareVersion = FirmwareVersion.fromBytes(params);
-          print('[RADIO] VERSION parsed: $_firmwareVersion');
+          if (_kDebugLogging) print('[RADIO] VERSION parsed: $_firmwareVersion');
           _versionController.add(_firmwareVersion);
           _versionCompleter?.complete(_firmwareVersion);
         } catch (e) {
-          print('[RADIO] VERSION parse error: $e');
+          if (_kDebugLogging) print('[RADIO] VERSION parse error: $e');
           _versionCompleter?.complete(null);
         }
         break;

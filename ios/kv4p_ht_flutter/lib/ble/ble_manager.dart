@@ -4,6 +4,9 @@ import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
 import 'package:kv4p_ht/core/constants/ble_constants.dart';
 import 'package:kv4p_ht/data/models/radio_state.dart';
 
+/// Set to true to enable verbose logging for debugging
+const bool _kDebugLogging = false;
+
 /// BLE connection manager for KV4P-HT
 class BleManager {
   final FlutterReactiveBle _ble = FlutterReactiveBle();
@@ -80,18 +83,18 @@ class BleManager {
   }
 
   Future<void> _onConnected(String deviceId) async {
-    print('[BLE] _onConnected called for device: $deviceId');
+    if (_kDebugLogging) print('[BLE] _onConnected called for device: $deviceId');
     try {
       // Request high MTU for better throughput
-      print('[BLE] Requesting MTU ${BleConstants.defaultMtu}...');
+      if (_kDebugLogging) print('[BLE] Requesting MTU ${BleConstants.defaultMtu}...');
       _mtu = await _ble.requestMtu(
         deviceId: deviceId,
         mtu: BleConstants.defaultMtu,
       );
-      print('[BLE] MTU negotiated: $_mtu');
+      if (_kDebugLogging) print('[BLE] MTU negotiated: $_mtu');
 
       // Set up characteristics
-      print('[BLE] Setting up characteristics...');
+      if (_kDebugLogging) print('[BLE] Setting up characteristics...');
       _rxCharacteristic = QualifiedCharacteristic(
         serviceId: Uuid.parse(BleConstants.serviceUuid),
         characteristicId: Uuid.parse(BleConstants.rxCharUuid),
@@ -105,28 +108,28 @@ class BleManager {
       );
 
       // Subscribe to notifications from ESP32
-      print('[BLE] Subscribing to TX notifications...');
+      if (_kDebugLogging) print('[BLE] Subscribing to TX notifications...');
       _notificationSubscription?.cancel();
       _notificationSubscription =
           _ble.subscribeToCharacteristic(_txCharacteristic!).listen(
         (data) {
           // Reduce logging noise - only log non-audio/non-window-update data
           // Window update = 0x09, rxAudio = 0x07, sMeter = 0x53
-          if (data.length > 5 && data[4] != 0x09 && data[4] != 0x07 && data[4] != 0x53) {
+          if (_kDebugLogging && data.length > 5 && data[4] != 0x09 && data[4] != 0x07 && data[4] != 0x53) {
             print('[BLE] Received ${data.length} bytes: ${data.take(20).toList()}...');
           }
           _dataController.add(Uint8List.fromList(data));
         },
         onError: (error) {
-          print('[BLE] Notification error: $error');
+          if (_kDebugLogging) print('[BLE] Notification error: $error');
         },
       );
-      print('[BLE] Notification subscription set up');
+      if (_kDebugLogging) print('[BLE] Notification subscription set up');
 
       _updateStatus(BleConnectionStatus.connected);
-      print('[BLE] Connection complete!');
+      if (_kDebugLogging) print('[BLE] Connection complete!');
     } catch (e) {
-      print('[BLE] _onConnected error: $e');
+      if (_kDebugLogging) print('[BLE] _onConnected error: $e');
       _updateStatus(BleConnectionStatus.error);
       await disconnect();
     }

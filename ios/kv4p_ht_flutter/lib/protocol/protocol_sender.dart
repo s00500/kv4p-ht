@@ -2,6 +2,9 @@ import 'dart:typed_data';
 import 'package:kv4p_ht/core/constants/protocol_constants.dart';
 import 'package:kv4p_ht/data/models/radio_state.dart';
 
+/// Set to true to enable verbose logging for debugging
+const bool _kDebugLogging = false;
+
 /// Function type for sending data over BLE
 typedef BleWriteFunction = Future<void> Function(Uint8List data);
 
@@ -45,11 +48,11 @@ class ProtocolSender {
   Future<void> sendCommand(SendCommand command, [Uint8List? params]) async {
     final frame = _buildFrame(command, params);
     // Only log non-audio commands to reduce noise
-    if (command != SendCommand.txAudio) {
+    if (_kDebugLogging && command != SendCommand.txAudio) {
       print('[SENDER] Sending ${command.name} (0x${command.value.toRadixString(16)}), frame: ${frame.length} bytes');
     }
     await _write(frame);
-    if (command != SendCommand.txAudio) {
+    if (_kDebugLogging && command != SendCommand.txAudio) {
       print('[SENDER] ${command.name} sent');
     }
   }

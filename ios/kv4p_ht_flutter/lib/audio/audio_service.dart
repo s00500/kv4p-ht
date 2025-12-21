@@ -3,10 +3,15 @@ import 'dart:collection';
 import 'dart:typed_data';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter_sound/flutter_sound.dart';
+// ignore: depend_on_referenced_packages
+import 'package:logger/logger.dart' show Level;
 import 'package:opus_flutter/opus_flutter.dart' as opus_flutter;
 import 'package:opus_dart/opus_dart.dart' as opus_dart;
 import 'package:record/record.dart';
 import 'package:kv4p_ht/core/constants/audio_constants.dart';
+
+/// Set to true to enable verbose logging for debugging
+const bool _kDebugLogging = false;
 
 /// Audio statistics for debug display
 class AudioStats {
@@ -41,7 +46,7 @@ class AudioService {
   bool _isRecording = false;
   bool _isPlaying = false;
 
-  final FlutterSoundPlayer _player = FlutterSoundPlayer();
+  final FlutterSoundPlayer _player = FlutterSoundPlayer(logLevel: Level.off);
   final AudioRecorder _recorder = AudioRecorder();
   StreamSubscription<Uint8List>? _recordingSubscription;
   Function(Uint8List)? _onOpusFrame;
@@ -93,11 +98,11 @@ class AudioService {
   /// Initialize audio service
   Future<void> initialize() async {
     if (_isInitialized) {
-      print('[AudioService] Already initialized');
+      if (_kDebugLogging) print('[AudioService] Already initialized');
       return;
     }
 
-    print('[AudioService] Initializing...');
+    if (_kDebugLogging) print('[AudioService] Initializing...');
 
     // Configure audio session for voice chat
     final session = await AudioSession.instance;
@@ -110,23 +115,23 @@ class AudioService {
     ));
 
     await session.setActive(true);
-    print('[AudioService] Audio session configured');
+    if (_kDebugLogging) print('[AudioService] Audio session configured');
 
     // Initialize Opus library
     opus_dart.initOpus(await opus_flutter.load());
-    print('[AudioService] Opus library loaded');
+    if (_kDebugLogging) print('[AudioService] Opus library loaded');
 
     // Initialize Opus codec
     _codec = OpusCodec();
     _codec!.initialize();
-    print('[AudioService] Opus codec initialized');
+    if (_kDebugLogging) print('[AudioService] Opus codec initialized');
 
     // Initialize player
     await _player.openPlayer();
-    print('[AudioService] Player opened');
+    if (_kDebugLogging) print('[AudioService] Player opened');
 
     _isInitialized = true;
-    print('[AudioService] Initialization complete');
+    if (_kDebugLogging) print('[AudioService] Initialization complete');
   }
 
   /// Start capturing microphone audio and encoding to Opus
@@ -134,7 +139,7 @@ class AudioService {
   Future<void> startRecording({required Function(Uint8List) onOpusFrame}) async {
     if (!_isInitialized || _isRecording) return;
 
-    print('[AudioService] Starting recording...');
+    if (_kDebugLogging) print('[AudioService] Starting recording...');
     _onOpusFrame = onOpusFrame;
     _pcmBuffer.clear();
 
@@ -148,7 +153,7 @@ class AudioService {
       ));
 
       _isRecording = true;
-      print('[AudioService] Recording started at ${AudioConstants.sampleRate}Hz');
+      if (_kDebugLogging) print('[AudioService] Recording started at ${AudioConstants.sampleRate}Hz');
 
       // Bytes per frame: 320 samples * 2 bytes per sample = 640 bytes
       final bytesPerFrame = AudioConstants.opusFrameSize * 2;
@@ -174,14 +179,14 @@ class AudioService {
           }
         },
         onError: (error) {
-          print('[AudioService] Recording stream error: $error');
+          if (_kDebugLogging) print('[AudioService] Recording stream error: $error');
         },
         onDone: () {
-          print('[AudioService] Recording stream ended');
+          if (_kDebugLogging) print('[AudioService] Recording stream ended');
         },
       );
     } catch (e) {
-      print('[AudioService] Failed to start recording: $e');
+      if (_kDebugLogging) print('[AudioService] Failed to start recording: $e');
       _isRecording = false;
     }
   }
@@ -190,7 +195,7 @@ class AudioService {
   Future<void> stopRecording() async {
     if (!_isRecording) return;
 
-    print('[AudioService] Stopping recording...');
+    if (_kDebugLogging) print('[AudioService] Stopping recording...');
     _isRecording = false;
 
     await _recordingSubscription?.cancel();
@@ -200,18 +205,18 @@ class AudioService {
     _onOpusFrame = null;
     _pcmBuffer.clear();
 
-    print('[AudioService] Recording stopped');
+    if (_kDebugLogging) print('[AudioService] Recording stopped');
   }
 
   /// Start playing audio stream
   Future<void> startPlayback() async {
     if (!_isInitialized || _isPlaying || _isStartingPlayback) {
-      print('[AudioService] startPlayback: skipping (init=$_isInitialized, playing=$_isPlaying, starting=$_isStartingPlayback)');
+      if (_kDebugLogging) print('[AudioService] startPlayback: skipping (init=$_isInitialized, playing=$_isPlaying, starting=$_isStartingPlayback)');
       return;
     }
 
     _isStartingPlayback = true;
-    print('[AudioService] Starting player stream...');
+    if (_kDebugLogging) print('[AudioService] Starting player stream...');
 
     try {
       // Use buffer for smoother playback
@@ -238,17 +243,17 @@ class AudioService {
         }
         if (prefilled > 0) {
           await _player.feedUint8FromStream(prefillBuffer.takeBytes());
-          print('[AudioService] Pre-filled player with $prefilled frames');
+          if (_kDebugLogging) print('[AudioService] Pre-filled player with $prefilled frames');
         }
       }
 
       _isPlaying = true;
-      print('[AudioService] Player started, starting feed pump');
+      if (_kDebugLogging) print('[AudioService] Player started, starting feed pump');
 
       // Start the feed pump
       _startFeedPump();
     } catch (e) {
-      print('[AudioService] Error starting playback: $e');
+      if (_kDebugLogging) print('[AudioService] Error starting playback: $e');
     } finally {
       _isStartingPlayback = false;
     }
@@ -257,11 +262,11 @@ class AudioService {
   /// Start the async feed loop
   void _startFeedPump() {
     if (_isFeeding) {
-      print('[AudioService] Feed pump already running');
+      if (_kDebugLogging) print('[AudioService] Feed pump already running');
       return;
     }
     _isFeeding = true;
-    print('[AudioService] Starting feed loop');
+    if (_kDebugLogging) print('[AudioService] Starting feed loop');
     _feedLoop();
   }
 
@@ -386,7 +391,7 @@ class AudioService {
   Future<void> stopPlayback() async {
     if (!_isPlaying) return;
 
-    print('[AudioService] Stopping playback...');
+    if (_kDebugLogging) print('[AudioService] Stopping playback...');
     _isPlaying = false;  // This will stop the feed loop
     _isStartingPlayback = false;
     _audioQueue.clear();
@@ -397,7 +402,7 @@ class AudioService {
     }
 
     await _player.stopPlayer();
-    print('[AudioService] Playback stopped');
+    if (_kDebugLogging) print('[AudioService] Playback stopped');
   }
 
   /// Dispose resources
