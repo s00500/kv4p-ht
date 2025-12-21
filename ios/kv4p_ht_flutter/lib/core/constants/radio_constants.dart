@@ -3,6 +3,11 @@
 class RadioConstants {
   RadioConstants._();
 
+  /// Settings keys for persistence
+  static const String keyLastFrequency = 'lastFrequency';
+  static const String keyLastTxTone = 'lastTxTone';
+  static const String keyLastRxTone = 'lastRxTone';
+
   /// VHF frequency range (MHz)
   static const double vhfMinFreq = 134.0;
   static const double vhfMaxFreq = 174.0;
