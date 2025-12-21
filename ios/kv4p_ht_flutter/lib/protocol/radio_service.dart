@@ -73,6 +73,12 @@ class RadioService {
   FirmwareVersion? get firmwareVersion => _firmwareVersion;
   bool get isConnected => _bleManager.isConnected;
   bool get isHighPower => _isHighPower;
+  double get currentTxFreq => _currentTxFreq;
+  double get currentRxFreq => _currentRxFreq;
+  int get ctcssTx => _ctcssTx;
+  int get ctcssRx => _ctcssRx;
+  int get squelch => _squelch;
+  int get bandwidth => _bandwidth;
 
   // ============ Radio Control ============
 
@@ -203,6 +209,30 @@ class RadioService {
   Future<void> stop() async {
     await _sender.stop();
     _setMode(RadioMode.stopped);
+  }
+
+  /// Resync current group settings to the radio
+  /// Call this after reconnecting to ensure radio matches app state
+  Future<void> resyncToRadio() async {
+    if (!_bleManager.isConnected) return;
+    await _sendCurrentGroup();
+    _setMode(RadioMode.rx);
+  }
+
+  /// Restore settings from saved values (call on app start)
+  void restoreSettings({
+    required double frequency,
+    required int ctcssTx,
+    required int ctcssRx,
+    required int squelch,
+    required int bandwidth,
+  }) {
+    _currentTxFreq = frequency;
+    _currentRxFreq = frequency;
+    _ctcssTx = ctcssTx;
+    _ctcssRx = ctcssRx;
+    _squelch = squelch;
+    _bandwidth = bandwidth;
   }
 
   // ============ Private Methods ============

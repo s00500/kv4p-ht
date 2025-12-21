@@ -49,8 +49,8 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     super.initState();
     _audioService = ref.read(audioServiceProvider);
     _initAudio();
-    // Set initial frequency
-    _tuneToDefaultFrequency();
+    // Load saved frequency settings and tune
+    _loadAndTuneToSavedFrequency();
   }
 
   Future<void> _initAudio() async {
@@ -70,9 +70,45 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     });
   }
 
-  Future<void> _tuneToDefaultFrequency() async {
+  Future<void> _loadAndTuneToSavedFrequency() async {
+    final db = ref.read(databaseProvider);
     final radioService = ref.read(radioServiceProvider);
-    await radioService.tuneToFrequency(146.52);
+
+    // Load saved settings from database
+    final savedFreq = await db.getSetting(RadioConstants.keyLastFrequency);
+    final savedTxTone = await db.getSetting(RadioConstants.keyLastTxTone);
+    final savedRxTone = await db.getSetting(RadioConstants.keyLastRxTone);
+    final savedSquelch = await db.getSetting('squelch');
+    final savedBandwidth = await db.getSetting('bandwidth');
+
+    // Parse values with defaults
+    final frequency = double.tryParse(savedFreq ?? '') ?? RadioConstants.defaultFrequency;
+    final txToneIdx = int.tryParse(savedTxTone ?? '') ?? 0;
+    final rxToneIdx = int.tryParse(savedRxTone ?? '') ?? 0;
+    final squelch = int.tryParse(savedSquelch ?? '') ?? RadioConstants.defaultSquelch;
+    final bandwidth = int.tryParse(savedBandwidth ?? '') ?? RadioConstants.wideBandwidth;
+
+    // Update UI state
+    ref.read(currentFrequencyProvider.notifier).state = frequency.toStringAsFixed(4);
+    ref.read(currentMemoryNameProvider.notifier).state = 'Simplex';
+
+    // Tune to saved frequency with all settings
+    await radioService.tuneToFrequency(
+      frequency,
+      ctcssTx: txToneIdx,
+      ctcssRx: rxToneIdx,
+      squelch: squelch,
+      bandwidth: bandwidth,
+    );
+  }
+
+  Future<void> _saveCurrentFrequencySettings() async {
+    final db = ref.read(databaseProvider);
+    final radioService = ref.read(radioServiceProvider);
+
+    await db.setSetting(RadioConstants.keyLastFrequency, radioService.currentTxFreq.toString());
+    await db.setSetting(RadioConstants.keyLastTxTone, radioService.ctcssTx.toString());
+    await db.setSetting(RadioConstants.keyLastRxTone, radioService.ctcssRx.toString());
   }
 
   void _showFrequencyDialog() {
@@ -132,6 +168,9 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     });
     ref.read(currentFrequencyProvider.notifier).state = freqText;
     ref.read(currentMemoryNameProvider.notifier).state = 'Simplex';
+
+    // Save frequency settings for persistence
+    await _saveCurrentFrequencySettings();
   }
 
   Future<void> _tuneToMemory(db.ChannelMemory memory) async {
@@ -145,6 +184,9 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     });
     ref.read(currentFrequencyProvider.notifier).state = memory.frequency;
     ref.read(currentMemoryNameProvider.notifier).state = memory.name;
+
+    // Save frequency settings for persistence
+    await _saveCurrentFrequencySettings();
   }
 
   // Convert database model to data model
@@ -215,6 +257,8 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
           final version = await radioService.initialize(isHighPower: true);
           if (version != null) {
             await radioService.enableSMeter(true);
+            // Resync frequency/group settings to radio
+            await radioService.resyncToRadio();
             // Re-initialize audio
             await _initAudio();
             setState(() {
