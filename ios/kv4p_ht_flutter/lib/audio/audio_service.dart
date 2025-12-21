@@ -54,8 +54,8 @@ class AudioService {
   bool _isStartingPlayback = false;  // Guard against concurrent startPlayback calls
 
   // Pre-buffer threshold: accumulate this many frames before starting playback
-  // Keep minimal for real-time audio (2 frames = 40ms at 20ms/frame)
-  static const int _preBufferFrames = 2;
+  // Minimal for real-time audio (1 frame = 20ms) - trade smoothness for latency
+  static const int _preBufferFrames = 1;
 
   // === DIAGNOSTIC COUNTERS ===
   int _framesReceived = 0;
@@ -169,12 +169,8 @@ class AudioService {
 
             // Convert to Int16List and encode
             final pcm = Int16List.view(frameBytes.buffer);
-            try {
-              final opus = _codec!.encode(pcm);
-              _onOpusFrame?.call(opus);
-            } catch (e) {
-              print('[AudioService] Encode error: $e');
-            }
+            final opus = _codec!.encode(pcm);
+            _onOpusFrame?.call(opus);
           }
         },
         onError: (error) {
@@ -292,11 +288,7 @@ class AudioService {
         }
 
         if (framesCombined > 0) {
-          try {
-            await _player.feedUint8FromStream(combineBuffer.takeBytes());
-          } catch (e) {
-            print('[AUDIO] Feed error: $e');
-          }
+          await _player.feedUint8FromStream(combineBuffer.takeBytes());
         }
       } else {
         // UNDERRUN: queue empty while playing
@@ -305,15 +297,14 @@ class AudioService {
         await Future.delayed(const Duration(milliseconds: 1));
       }
 
-      // Print stats every 2 seconds
-      _printPeriodicStats();
+      // Emit stats every 2 seconds (to UI only, no console logging)
+      _emitPeriodicStats();
     }
-    print('[AUDIO] Feed loop ended. Total fed: $_framesFed, underruns: $_underrunCount');
     _isFeeding = false;
   }
 
-  /// Emit and print diagnostic stats every 2 seconds
-  void _printPeriodicStats() {
+  /// Emit diagnostic stats every 2 seconds (to UI stream only)
+  void _emitPeriodicStats() {
     final now = DateTime.now();
     if (_lastStatsTime == null || now.difference(_lastStatsTime!).inSeconds >= 2) {
       final stats = AudioStats(
@@ -329,14 +320,8 @@ class AudioService {
         gapsOver60ms: _lateFrames,
       );
 
-      // Emit to stream for UI
+      // Emit to stream for UI (no console logging for performance)
       _statsController.add(stats);
-
-      // Also print for console debugging
-      print('[AUDIO STATS] rcv:$_framesReceived dec:$_framesDecoded fed:$_framesFed '
-          'underruns:$_underrunCount decErr:$_decodeErrors '
-          'queue:${_audioQueue.length} (min:$_minQueueDepth max:$_maxQueueDepth) '
-          'maxGap:${_maxFrameGapMs}ms late:$_lateFrames');
 
       _lastStatsTime = now;
       // Reset min/max for next period
@@ -361,7 +346,6 @@ class AudioService {
     _lastFrameTime = now;
 
     if (!_isInitialized || _codec == null) {
-      print('[AUDIO] Not initialized, ignoring audio');
       return;
     }
 
@@ -369,22 +353,6 @@ class AudioService {
       // Decode Opus to PCM Int16
       final pcm = _codec!.decode(opusData);
       _framesDecoded++;
-
-      // Sanity check: expected 320 samples for 20ms @ 16kHz
-      if (pcm.length != AudioConstants.opusFrameSize) {
-        print('[AUDIO] WARNING: Unexpected PCM length: ${pcm.length} (expected ${AudioConstants.opusFrameSize})');
-      }
-
-      // Log first few frames and occasional samples for debugging
-      if (_framesDecoded <= 3 || _framesDecoded % 100 == 0) {
-        // Check PCM amplitude (should see non-zero values for real audio)
-        int minVal = 0, maxVal = 0;
-        for (int i = 0; i < pcm.length; i++) {
-          if (pcm[i] < minVal) minVal = pcm[i];
-          if (pcm[i] > maxVal) maxVal = pcm[i];
-        }
-        print('[AUDIO] Frame $_framesDecoded: opus=${opusData.length}B, pcm=${pcm.length} samples, range=[$minVal..$maxVal]');
-      }
 
       // Convert Int16List to Uint8List (little-endian bytes)
       final bytes = Uint8List.fromList(
@@ -396,14 +364,10 @@ class AudioService {
 
       // Auto-start playback after pre-buffering
       if (!_isPlaying && !_isStartingPlayback && _audioQueue.length >= _preBufferFrames) {
-        print('[AUDIO] Pre-buffer reached (${_audioQueue.length} frames), starting playback');
         startPlayback();
       }
     } catch (e) {
       _decodeErrors++;
-      if (_decodeErrors <= 10) {
-        print('[AUDIO] Decode error #$_decodeErrors: $e (input: ${opusData.length} bytes)');
-      }
     }
   }
 

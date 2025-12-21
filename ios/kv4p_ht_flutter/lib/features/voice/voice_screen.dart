@@ -103,7 +103,9 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   }
 
   Future<void> _tuneToEnteredFrequency(String freqText, BuildContext dialogContext) async {
-    final frequency = double.tryParse(freqText);
+    // Handle comma as decimal separator (iOS shows comma in some locales)
+    final normalizedText = freqText.replaceAll(',', '.');
+    final frequency = double.tryParse(normalizedText);
     if (frequency == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Invalid frequency')),
@@ -154,9 +156,19 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   Future<void> _startPtt() async {
     final radioService = ref.read(radioServiceProvider);
     await radioService.startPtt();
+
+    // Start microphone recording and send audio to radio
+    await _audioService.startRecording(
+      onOpusFrame: (opusData) {
+        radioService.sendTxAudio(opusData);
+      },
+    );
   }
 
   Future<void> _stopPtt() async {
+    // Stop recording first
+    await _audioService.stopRecording();
+
     final radioService = ref.read(radioServiceProvider);
     await radioService.stopPtt();
   }

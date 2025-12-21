@@ -24,9 +24,15 @@ class ChannelMemory {
     this.skipDuringScan = false,
   });
 
+  /// Parse frequency, handling comma as decimal separator (iOS locale issue)
+  double get _parsedFrequency {
+    final normalized = frequency.replaceAll(',', '.');
+    return double.tryParse(normalized) ?? RadioConstants.defaultFrequency;
+  }
+
   /// Get TX frequency based on offset
   double get txFrequency {
-    final freq = double.tryParse(frequency) ?? RadioConstants.defaultFrequency;
+    final freq = _parsedFrequency;
     switch (offset) {
       case OffsetDirection.none:
         return freq;
@@ -39,7 +45,7 @@ class ChannelMemory {
 
   /// Get RX frequency (always the displayed frequency)
   double get rxFrequency {
-    return double.tryParse(frequency) ?? RadioConstants.defaultFrequency;
+    return _parsedFrequency;
   }
 
   ChannelMemory copyWith({
