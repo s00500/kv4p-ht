@@ -157,6 +157,10 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   }
 
   Future<void> _startPtt() async {
+    // Stop playback when transmitting - this prevents false underrun counting
+    // (the feed loop would otherwise count every 1ms of empty queue as an underrun)
+    await _audioService.stopPlayback();
+
     final radioService = ref.read(radioServiceProvider);
     await radioService.startPtt();
 
