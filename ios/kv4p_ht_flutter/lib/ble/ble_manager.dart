@@ -110,7 +110,11 @@ class BleManager {
       _notificationSubscription =
           _ble.subscribeToCharacteristic(_txCharacteristic!).listen(
         (data) {
-          print('[BLE] Received ${data.length} bytes: ${data.take(20).toList()}...');
+          // Reduce logging noise - only log non-audio/non-window-update data
+          // Window update = 0x09, rxAudio = 0x07, sMeter = 0x53
+          if (data.length > 5 && data[4] != 0x09 && data[4] != 0x07 && data[4] != 0x53) {
+            print('[BLE] Received ${data.length} bytes: ${data.take(20).toList()}...');
+          }
           _dataController.add(Uint8List.fromList(data));
         },
         onError: (error) {

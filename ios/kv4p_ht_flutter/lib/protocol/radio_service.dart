@@ -217,7 +217,12 @@ class RadioService {
   }
 
   void _handleCommand(ReceiveCommand command, Uint8List params) {
-    print('[RADIO] _handleCommand: ${command.name}, params.length: ${params.length}');
+    // Only log non-routine commands
+    if (command != ReceiveCommand.windowUpdate &&
+        command != ReceiveCommand.rxAudio &&
+        command != ReceiveCommand.sMeterReport) {
+      print('[RADIO] _handleCommand: ${command.name}, params.length: ${params.length}');
+    }
     switch (command) {
       case ReceiveCommand.hello:
         print('[RADIO] HELLO received!');

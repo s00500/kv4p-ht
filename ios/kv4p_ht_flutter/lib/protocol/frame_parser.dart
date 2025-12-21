@@ -76,7 +76,11 @@ class FrameParser {
 
   void _executeCommand() {
     final cmd = ReceiveCommand.fromValue(_command);
-    print('[PARSER] Executing command: $_command (${cmd?.name ?? "unknown"}), paramLen: $_commandParamLen');
+    // Only log non-routine commands (skip windowUpdate, rxAudio, sMeterReport)
+    if (cmd != null && cmd != ReceiveCommand.windowUpdate &&
+        cmd != ReceiveCommand.rxAudio && cmd != ReceiveCommand.sMeterReport) {
+      print('[PARSER] Executing command: $_command (${cmd.name}), paramLen: $_commandParamLen');
+    }
     if (cmd != null) {
       final params = Uint8List.sublistView(_commandParams, 0, _commandParamLen);
       onCommand(cmd, Uint8List.fromList(params));

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:kv4p_ht/core/constants/radio_constants.dart';
@@ -242,8 +243,11 @@ class _AddEditMemorySheetState extends State<_AddEditMemorySheet> {
                 hintText: '146.5200',
                 border: OutlineInputBorder(),
               ),
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
+              // Use text keyboard to ensure both . and , are available (iOS locale issue)
+              keyboardType: TextInputType.text,
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+              ],
             ),
             const SizedBox(height: 16),
 

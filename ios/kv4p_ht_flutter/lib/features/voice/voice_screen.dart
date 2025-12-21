@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kv4p_ht/audio/audio_service.dart';
 import 'package:kv4p_ht/core/constants/radio_constants.dart';
@@ -79,11 +79,14 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
         title: const Text('Enter Frequency'),
         content: TextField(
           controller: controller,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          // Use text keyboard to ensure both . and , are available (iOS locale issue)
+          keyboardType: TextInputType.text,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+          ],
           decoration: const InputDecoration(
             labelText: 'Frequency (MHz)',
             hintText: '146.5200',
-            border: OutlineInputBorder(),
           ),
           autofocus: true,
           onSubmitted: (_) => _tuneToEnteredFrequency(controller.text, context),
