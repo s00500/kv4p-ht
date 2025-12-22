@@ -30,11 +30,13 @@ class BleScanner {
   final FlutterReactiveBle _ble = FlutterReactiveBle();
 
   StreamSubscription<DiscoveredDevice>? _scanSubscription;
+  StreamSubscription<BleStatus>? _statusSubscription;
   final _devicesController = StreamController<List<Kv4pDevice>>.broadcast();
   final _scanningController = StreamController<bool>.broadcast();
 
   final Map<String, Kv4pDevice> _discoveredDevices = {};
   bool _isScanning = false;
+  bool _pendingScan = false;
 
   /// Stream of discovered devices
   Stream<List<Kv4pDevice>> get devices => _devicesController.stream;
@@ -47,13 +49,35 @@ class BleScanner {
 
   /// Start scanning for KV4P-HT devices
   void startScan() {
-    if (_isScanning) return;
+    if (_isScanning || _pendingScan) return;
 
     _discoveredDevices.clear();
     _devicesController.add([]);
     _isScanning = true;
     _scanningController.add(true);
 
+    // Wait for BLE to be ready before actually scanning
+    _pendingScan = true;
+    _statusSubscription?.cancel();
+    _statusSubscription = _ble.statusStream.listen((status) {
+      if (status == BleStatus.ready && _pendingScan) {
+        _pendingScan = false;
+        _statusSubscription?.cancel();
+        _statusSubscription = null;
+        _startActualScan();
+      } else if (status == BleStatus.poweredOff ||
+          status == BleStatus.unauthorized ||
+          status == BleStatus.unsupported) {
+        // BLE not available, stop scanning
+        _pendingScan = false;
+        _statusSubscription?.cancel();
+        _statusSubscription = null;
+        stopScan();
+      }
+    });
+  }
+
+  void _startActualScan() {
     _scanSubscription = _ble.scanForDevices(
       withServices: [Uuid.parse(BleConstants.serviceUuid)],
       scanMode: ScanMode.lowLatency,
@@ -82,6 +106,9 @@ class BleScanner {
 
   /// Stop scanning
   void stopScan() {
+    _pendingScan = false;
+    _statusSubscription?.cancel();
+    _statusSubscription = null;
     _scanSubscription?.cancel();
     _scanSubscription = null;
     _isScanning = false;
