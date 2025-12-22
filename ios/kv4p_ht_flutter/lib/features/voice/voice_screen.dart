@@ -18,12 +18,14 @@ class VoiceScreen extends ConsumerStatefulWidget {
   final VoidCallback onDisconnect;
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenMemories;
+  final VoidCallback onOpenAprs;
 
   const VoiceScreen({
     super.key,
     required this.onDisconnect,
     required this.onOpenSettings,
     required this.onOpenMemories,
+    required this.onOpenAprs,
   });
 
   @override
@@ -326,6 +328,11 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
       appBar: AppBar(
         title: const Text('KV4P-HT'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.cell_tower),
+            onPressed: widget.onOpenAprs,
+            tooltip: 'APRS',
+          ),
           IconButton(
             icon: const Icon(Icons.bookmark),
             onPressed: widget.onOpenMemories,

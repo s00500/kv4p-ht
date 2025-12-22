@@ -4,6 +4,7 @@ import 'package:kv4p_ht/features/connection/connection_screen.dart';
 import 'package:kv4p_ht/features/voice/voice_screen.dart';
 import 'package:kv4p_ht/features/memories/memories_screen.dart';
 import 'package:kv4p_ht/features/settings/settings_screen.dart';
+import 'package:kv4p_ht/features/aprs/aprs_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -87,6 +88,16 @@ class _AppNavigatorState extends State<AppNavigator> {
     );
   }
 
+  void _openAprs() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (context) => AprsScreen(
+          onBack: () => Navigator.of(context).pop(),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_isConnected) {
@@ -99,6 +110,7 @@ class _AppNavigatorState extends State<AppNavigator> {
       onDisconnect: _onDisconnected,
       onOpenSettings: _openSettings,
       onOpenMemories: _openMemories,
+      onOpenAprs: _openAprs,
     );
   }
 }
