@@ -79,12 +79,17 @@ class AudioService {
 
   final _audioStreamController = StreamController<Uint8List>.broadcast();
   final _statsController = StreamController<AudioStats>.broadcast();
+  final _decodedPcmController = StreamController<Int16List>.broadcast();
 
   /// Stream of audio statistics for debug HUD
   Stream<AudioStats> get statsStream => _statsController.stream;
 
   /// Stream of captured PCM audio data (for encoding to Opus)
   Stream<Uint8List> get audioStream => _audioStreamController.stream;
+
+  /// Stream of decoded PCM audio for APRS demodulation
+  /// This outputs Int16List samples at 16kHz after Opus decoding
+  Stream<Int16List> get decodedPcmStream => _decodedPcmController.stream;
 
   /// Whether the audio service is initialized
   bool get isInitialized => _isInitialized;
@@ -362,6 +367,11 @@ class AudioService {
       final pcm = _codec!.decode(opusData);
       _framesDecoded++;
 
+      // Emit decoded PCM for APRS processing
+      if (_decodedPcmController.hasListener) {
+        _decodedPcmController.add(pcm);
+      }
+
       // Convert Int16List to Uint8List (little-endian bytes)
       final bytes = Uint8List.fromList(
         pcm.buffer.asUint8List(pcm.offsetInBytes, pcm.lengthInBytes)
@@ -416,6 +426,7 @@ class AudioService {
     _recorder.dispose();
     await _audioStreamController.close();
     await _statsController.close();
+    await _decodedPcmController.close();
     _codec?.dispose();
     _codec = null;
     _isInitialized = false;
