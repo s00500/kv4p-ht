@@ -34,7 +34,7 @@ class PacketList extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Tune to an APRS frequency (144.390 MHz)',
+              'Tune to an APRS frequency for your region',
               style: TextStyle(
                 fontSize: 12,
                 color: Colors.grey[500],

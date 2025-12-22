@@ -618,7 +618,7 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
                     Icon(Icons.info_outline, color: Colors.blue),
                     SizedBox(width: 8),
                     Text(
-                      'APRS Frequency',
+                      'APRS Frequencies',
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
@@ -626,11 +626,25 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
                     ),
                   ],
                 ),
+                const SizedBox(height: 12),
+                // North America
+                _FrequencyRow(
+                  region: 'North America',
+                  frequencies: '144.390 MHz (2m)',
+                ),
                 const SizedBox(height: 8),
+                // Europe
+                _FrequencyRow(
+                  region: 'Europe',
+                  frequencies: '144.800 MHz (2m)\n432.500 MHz (70cm)',
+                ),
+                const Divider(height: 24),
                 Text(
-                  'In North America, APRS operates on 144.390 MHz. '
-                  'Make sure to tune your radio to this frequency for APRS operation.',
-                  style: TextStyle(color: Colors.grey[700]),
+                  'APRS data is transmitted at 1200 bit/s (Bell 202 AFSK).',
+                  style: TextStyle(
+                    color: Colors.grey[600],
+                    fontSize: 12,
+                  ),
                 ),
               ],
             ),
@@ -691,6 +705,39 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Helper widget for frequency info display
+class _FrequencyRow extends StatelessWidget {
+  final String region;
+  final String frequencies;
+
+  const _FrequencyRow({
+    required this.region,
+    required this.frequencies,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 100,
+          child: Text(
+            region,
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+        ),
+        Expanded(
+          child: Text(
+            frequencies,
+            style: TextStyle(color: Colors.grey[700]),
+          ),
+        ),
+      ],
     );
   }
 }
