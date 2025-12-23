@@ -269,11 +269,18 @@ class AprsService {
       // Start PTT
       await _radioService.startPtt();
 
-      // Wait TX delay for radio to key up
-      await Future.delayed(const Duration(milliseconds: 500));
+      // Send silent frames before data (like Android app does)
+      // This keeps the audio pipeline flowing and radio transmitting stably
+      await _sendSilentFrames(1100);
 
       // Send audio in chunks (Opus frame size = 320 samples = 20ms)
       const samplesPerChunk = 320;
+      final totalChunks = (audioSamples.length / samplesPerChunk).ceil();
+      print('[AprsService] Sending $totalChunks audio chunks...');
+
+      int chunksSent = 0;
+      final txStart = DateTime.now();
+
       for (int i = 0; i < audioSamples.length; i += samplesPerChunk) {
         final end = (i + samplesPerChunk).clamp(0, audioSamples.length);
         final chunk = audioSamples.sublist(i, end);
@@ -291,31 +298,49 @@ class AprsService {
         // Encode to Opus using audio mode (preserves AFSK tones better than VOIP mode)
         final opusData = _audioService.encodeAprsPcm(int16Chunk);
         if (opusData == null) {
-          print('[AprsService] Warning: Failed to encode audio chunk');
+          print('[AprsService] Warning: Failed to encode audio chunk $chunksSent');
           continue;
         }
 
         // Send via radio service
         await _radioService.sendTxAudio(opusData);
+        chunksSent++;
 
         // Pace the transmission to match real-time audio (20ms per frame)
         await Future.delayed(const Duration(milliseconds: 20));
       }
 
-      // Wait for audio to complete playing on ESP32
-      // Need extra time for: BLE latency + Opus decode + I2S DMA buffer drain
-      // The I2S buffer on ESP32 is 32000 bytes = 1 second at 16kHz
-      // Being conservative with 500ms to ensure all audio plays out
-      await Future.delayed(const Duration(milliseconds: 500));
+      final txDuration = DateTime.now().difference(txStart).inMilliseconds;
+      print('[AprsService] Sent $chunksSent chunks in ${txDuration}ms');
+
+      // Send silent frames after data (like Android app does)
+      // This ensures all audio has played before releasing PTT
+      await _sendSilentFrames(700);
 
       // Stop PTT
       await _radioService.stopPtt();
 
-      final totalChunks = (audioSamples.length / samplesPerChunk).ceil();
-      print('[AprsService] Transmitted $totalChunks audio chunks: ${packet.source} > ${packet.destination}');
+      print('[AprsService] TX complete: ${packet.source} > ${packet.destination}');
     } finally {
       _isTransmitting = false;
       _txStateController.add(false);
+    }
+  }
+
+  /// Send silent Opus frames for specified duration
+  /// This keeps the audio pipeline active during transmission
+  Future<void> _sendSilentFrames(int durationMs) async {
+    const samplesPerChunk = 320;  // 20ms at 16kHz
+    final silentChunk = Int16List(samplesPerChunk);  // All zeros = silence
+    final numFrames = durationMs ~/ 20;  // 20ms per frame
+
+    for (int i = 0; i < numFrames; i++) {
+      final opusData = _audioService.encodeAprsPcm(silentChunk);
+      if (opusData != null) {
+        await _radioService.sendTxAudio(opusData);
+      }
+      // Small delay to pace transmission
+      await Future.delayed(const Duration(milliseconds: 20));
     }
   }
 

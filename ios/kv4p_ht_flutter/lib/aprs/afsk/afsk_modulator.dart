@@ -18,7 +18,7 @@ class AfskModulator {
   _TxState _state = _TxState.idle;
   Uint8List? _txBytes;
   int _txIndex = 0;
-  int _txDelay = 50; // Number of flag bytes for preamble (~333ms at 1200 baud)
+  int _txDelay = 30; // TX delay in 10ms units (~300ms preamble)
   int _txTail = 4; // Number of flag bytes for trailer (~27ms at 1200 baud)
 
   // Phase accumulators
