@@ -400,6 +400,13 @@ class AudioService {
     }
   }
 
+  /// Encode PCM Int16 data to Opus
+  /// Returns null if not initialized
+  Uint8List? encodePcm(Int16List pcmData) {
+    if (!_isInitialized || _codec == null) return null;
+    return _codec!.encode(pcmData);
+  }
+
   /// Stop playing audio
   Future<void> stopPlayback() async {
     if (!_isPlaying) return;

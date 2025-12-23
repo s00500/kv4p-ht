@@ -252,10 +252,19 @@ class AprsService {
 
       // Get frame bytes with CRC
       final frameWithCrc = ax25Packet.rawBytes;
+      print('[AprsService] TX frame: ${frameWithCrc.length} bytes');
 
       // Prepare modulator and generate AFSK audio
       _modulator.prepareToTransmit(frameWithCrc);
       final audioSamples = _modulator.generateAllSamples();
+      print('[AprsService] Generated ${audioSamples.length} audio samples (${(audioSamples.length / 16000.0 * 1000).round()}ms)');
+
+      // Disable filters for clean AFSK transmission
+      await _radioService.setFilters(
+        preEmphasis: false,
+        highPass: false,
+        lowPass: false,
+      );
 
       // Start PTT
       await _radioService.startPtt();
@@ -270,21 +279,26 @@ class AprsService {
         final chunk = audioSamples.sublist(i, end);
 
         // Convert Float32 to Int16
-        final int16Chunk = Int16List(chunk.length);
+        final int16Chunk = Int16List(samplesPerChunk);
         for (int j = 0; j < chunk.length; j++) {
           int16Chunk[j] = (chunk[j] * 32767).round().clamp(-32768, 32767);
         }
+        // Zero-pad if last chunk is shorter
+        for (int j = chunk.length; j < samplesPerChunk; j++) {
+          int16Chunk[j] = 0;
+        }
 
-        // Encode to Opus and send
-        // Note: This uses the audio service's codec
-        // For now, we'll send raw PCM and let the protocol handle it
-        final pcmBytes = Uint8List.fromList(
-          int16Chunk.buffer.asUint8List(int16Chunk.offsetInBytes, int16Chunk.lengthInBytes),
-        );
+        // Encode to Opus
+        final opusData = _audioService.encodePcm(int16Chunk);
+        if (opusData == null) {
+          print('[AprsService] Warning: Failed to encode audio chunk');
+          continue;
+        }
 
         // Send via radio service
-        // TODO: Integrate with actual TX audio path
-        // For now, this is a placeholder
+        await _radioService.sendTxAudio(opusData);
+
+        // Pace the transmission to match real-time audio (20ms per frame)
         await Future.delayed(const Duration(milliseconds: 20));
       }
 
@@ -294,7 +308,8 @@ class AprsService {
       // Stop PTT
       await _radioService.stopPtt();
 
-      print('[AprsService] Transmitted: ${packet.source} > ${packet.destination}');
+      final totalChunks = (audioSamples.length / samplesPerChunk).ceil();
+      print('[AprsService] Transmitted $totalChunks audio chunks: ${packet.source} > ${packet.destination}');
     } finally {
       _isTransmitting = false;
       _txStateController.add(false);
