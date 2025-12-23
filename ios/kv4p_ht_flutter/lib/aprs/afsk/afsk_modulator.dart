@@ -32,11 +32,18 @@ class AfskModulator {
   // Sample buffer (reused for efficiency)
   Float32List? _sampleBuffer;
 
-  /// Create modulator for given sample rate
-  AfskModulator({int sampleRate = AfskConstants.sampleRate})
-      : _phaseIncMark = 2.0 * pi * AfskConstants.markFreq / sampleRate,
-        _phaseIncSpace = 2.0 * pi * AfskConstants.spaceFreq / sampleRate,
-        _phaseIncSymbol = 2.0 * pi * AfskConstants.baudRate / sampleRate;
+  // Use 48kHz to match Android app - gives smoother sine waves for Opus encoding
+  // At 48kHz: 1200Hz = 40 samples/cycle, 2200Hz = 21.8 samples/cycle (much better than 16kHz)
+  static const int _sampleRate = 48000;
+
+  /// Create modulator at 48kHz sample rate (matching Android app)
+  AfskModulator()
+      : _phaseIncMark = 2.0 * pi * AfskConstants.markFreq / _sampleRate,
+        _phaseIncSpace = 2.0 * pi * AfskConstants.spaceFreq / _sampleRate,
+        _phaseIncSymbol = 2.0 * pi * AfskConstants.baudRate / _sampleRate;
+
+  /// Get the sample rate used by this modulator
+  int get sampleRate => _sampleRate;
 
   /// Set TX delay in units of 10ms
   /// Default is 25 (250ms preamble)
@@ -95,7 +102,7 @@ class AfskModulator {
   /// Buffer is sized for worst case: 10 symbols per byte at sample rate
   Float32List get sampleBuffer {
     _sampleBuffer ??= Float32List(
-      ((10.0 / 1200.0) * AfskConstants.sampleRate).ceil() + 1,
+      ((10.0 / 1200.0) * _sampleRate).ceil() + 1,
     );
     return _sampleBuffer!;
   }

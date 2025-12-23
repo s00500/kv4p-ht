@@ -254,10 +254,13 @@ class AprsService {
       final frameWithCrc = ax25Packet.rawBytes;
       print('[AprsService] TX frame: ${frameWithCrc.length} bytes');
 
-      // Prepare modulator and generate AFSK audio
+      // Prepare modulator and generate AFSK audio at 48kHz (smooth waveforms)
       _modulator.prepareToTransmit(frameWithCrc);
-      final audioSamples = _modulator.generateAllSamples();
-      print('[AprsService] Generated ${audioSamples.length} audio samples (${(audioSamples.length / 16000.0 * 1000).round()}ms)');
+      final audioSamples48k = _modulator.generateAllSamples();
+
+      // Resample from 48kHz to 16kHz (ratio 3:1) to match ESP32 decoder
+      final audioSamples = _resample48kTo16k(audioSamples48k);
+      print('[AprsService] Generated ${audioSamples48k.length} samples @ 48kHz -> ${audioSamples.length} samples @ 16kHz (${(audioSamples.length / 16000.0 * 1000).round()}ms)');
 
       // Disable filters for clean AFSK transmission
       await _radioService.setFilters(
@@ -273,7 +276,7 @@ class AprsService {
       // This keeps the audio pipeline flowing and radio transmitting stably
       await _sendSilentFrames(1100);
 
-      // Send audio in chunks (Opus frame size = 320 samples = 20ms)
+      // Send audio in chunks (Opus frame size = 320 samples = 20ms at 16kHz, matching ESP32)
       const samplesPerChunk = 320;
       final totalChunks = (audioSamples.length / samplesPerChunk).ceil();
       print('[AprsService] Sending $totalChunks audio chunks...');
@@ -306,7 +309,7 @@ class AprsService {
         await _radioService.sendTxAudio(opusData);
         chunksSent++;
 
-        // Pace the transmission to match real-time audio (20ms per frame)
+        // Pace the transmission to match real-time audio (20ms per frame at 16kHz)
         await Future.delayed(const Duration(milliseconds: 20));
       }
 
@@ -330,7 +333,7 @@ class AprsService {
   /// Send silent Opus frames for specified duration
   /// This keeps the audio pipeline active during transmission
   Future<void> _sendSilentFrames(int durationMs) async {
-    const samplesPerChunk = 320;  // 20ms at 16kHz
+    const samplesPerChunk = 320;  // 20ms at 16kHz (matching ESP32)
     final silentChunk = Int16List(samplesPerChunk);  // All zeros = silence
     final numFrames = durationMs ~/ 20;  // 20ms per frame
 
@@ -342,6 +345,25 @@ class AprsService {
       // Small delay to pace transmission
       await Future.delayed(const Duration(milliseconds: 20));
     }
+  }
+
+  /// Resample audio from 48kHz to 16kHz (ratio 3:1)
+  /// Uses simple averaging for anti-aliasing
+  Float32List _resample48kTo16k(Float32List input) {
+    final outputLength = input.length ~/ 3;
+    final output = Float32List(outputLength);
+
+    for (int i = 0; i < outputLength; i++) {
+      final srcIndex = i * 3;
+      // Average 3 samples for simple low-pass anti-aliasing
+      if (srcIndex + 2 < input.length) {
+        output[i] = (input[srcIndex] + input[srcIndex + 1] + input[srcIndex + 2]) / 3.0;
+      } else if (srcIndex < input.length) {
+        output[i] = input[srcIndex];
+      }
+    }
+
+    return output;
   }
 
   // ============ Statistics ============
