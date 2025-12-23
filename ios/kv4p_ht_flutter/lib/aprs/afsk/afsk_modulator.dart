@@ -18,8 +18,8 @@ class AfskModulator {
   _TxState _state = _TxState.idle;
   Uint8List? _txBytes;
   int _txIndex = 0;
-  int _txDelay = 25; // Number of flag bytes for preamble (~167ms at 1200 baud)
-  int _txTail = 2; // Number of flag bytes for trailer
+  int _txDelay = 50; // Number of flag bytes for preamble (~333ms at 1200 baud)
+  int _txTail = 4; // Number of flag bytes for trailer (~27ms at 1200 baud)
 
   // Phase accumulators
   double _symbolPhase = 0.0;
@@ -207,6 +207,9 @@ class AfskModulator {
     return position;
   }
 
+  // Audio amplitude (0.0 to 1.0) - reduced from 1.0 to avoid clipping
+  static const double _amplitude = 0.7;
+
   /// Generate samples for one symbol
   /// Returns number of samples generated
   int _generateSymbolSamples(int symbol, Float32List buffer, int position) {
@@ -214,7 +217,7 @@ class AfskModulator {
     final phaseInc = (symbol == 0) ? _phaseIncMark : _phaseIncSpace;
 
     while (_symbolPhase < 2.0 * pi) {
-      buffer[position + count] = sin(_ddsPhase);
+      buffer[position + count] = sin(_ddsPhase) * _amplitude;
       _ddsPhase += phaseInc;
       _symbolPhase += _phaseIncSymbol;
 

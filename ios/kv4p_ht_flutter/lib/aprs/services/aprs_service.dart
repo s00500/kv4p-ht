@@ -302,8 +302,11 @@ class AprsService {
         await Future.delayed(const Duration(milliseconds: 20));
       }
 
-      // Wait for audio to complete
-      await Future.delayed(const Duration(milliseconds: 100));
+      // Wait for audio to complete playing on ESP32
+      // Need extra time for: BLE latency + Opus decode + I2S DMA buffer drain
+      // The I2S buffer on ESP32 is 32000 bytes = 1 second at 16kHz
+      // Being conservative with 500ms to ensure all audio plays out
+      await Future.delayed(const Duration(milliseconds: 500));
 
       // Stop PTT
       await _radioService.stopPtt();
