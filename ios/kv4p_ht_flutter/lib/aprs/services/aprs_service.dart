@@ -288,8 +288,8 @@ class AprsService {
           int16Chunk[j] = 0;
         }
 
-        // Encode to Opus
-        final opusData = _audioService.encodePcm(int16Chunk);
+        // Encode to Opus using audio mode (preserves AFSK tones better than VOIP mode)
+        final opusData = _audioService.encodeAprsPcm(int16Chunk);
         if (opusData == null) {
           print('[AprsService] Warning: Failed to encode audio chunk');
           continue;

@@ -400,11 +400,19 @@ class AudioService {
     }
   }
 
-  /// Encode PCM Int16 data to Opus
+  /// Encode PCM Int16 data to Opus (VOIP mode for voice)
   /// Returns null if not initialized
   Uint8List? encodePcm(Int16List pcmData) {
     if (!_isInitialized || _codec == null) return null;
     return _codec!.encode(pcmData);
+  }
+
+  /// Encode PCM Int16 data to Opus for APRS (Audio mode for tonal signals)
+  /// Uses a dedicated encoder optimized for AFSK tones (1200/2200 Hz)
+  /// Returns null if not initialized
+  Uint8List? encodeAprsPcm(Int16List pcmData) {
+    if (!_isInitialized || _codec == null) return null;
+    return _codec!.encodeAprs(pcmData);
   }
 
   /// Stop playing audio
@@ -444,6 +452,7 @@ class AudioService {
 class OpusCodec {
   opus_dart.SimpleOpusDecoder? _decoder;
   opus_dart.SimpleOpusEncoder? _encoder;
+  opus_dart.SimpleOpusEncoder? _aprsEncoder;  // Separate encoder for APRS
   bool _isInitialized = false;
 
   static const int sampleRate = AudioConstants.sampleRate;
@@ -464,6 +473,14 @@ class OpusCodec {
       application: opus_dart.Application.voip,  // VOIP mode optimized for voice
     );
 
+    // APRS encoder uses 'audio' mode which preserves tonal signals better
+    // VOIP mode applies a high-pass filter that damages the 1200 Hz mark frequency
+    _aprsEncoder = opus_dart.SimpleOpusEncoder(
+      sampleRate: sampleRate,
+      channels: channels,
+      application: opus_dart.Application.audio,  // Audio mode for AFSK tones
+    );
+
     _isInitialized = true;
   }
 
@@ -476,7 +493,7 @@ class OpusCodec {
     return _decoder!.decode(input: opusData);
   }
 
-  /// Encode PCM Int16 to Opus
+  /// Encode PCM Int16 to Opus (using VOIP mode for voice)
   Uint8List encode(Int16List pcmData) {
     if (!_isInitialized || _encoder == null) {
       throw StateError('OpusCodec not initialized');
@@ -485,14 +502,25 @@ class OpusCodec {
     return _encoder!.encode(input: pcmData);
   }
 
+  /// Encode PCM Int16 to Opus for APRS (using audio mode for tonal signals)
+  Uint8List encodeAprs(Int16List pcmData) {
+    if (!_isInitialized || _aprsEncoder == null) {
+      throw StateError('OpusCodec not initialized');
+    }
+
+    return _aprsEncoder!.encode(input: pcmData);
+  }
+
   /// Dispose resources
   void dispose() {
     if (_isInitialized) {
       _decoder?.destroy();
       _encoder?.destroy();
+      _aprsEncoder?.destroy();
     }
     _decoder = null;
     _encoder = null;
+    _aprsEncoder = null;
     _isInitialized = false;
   }
 }
