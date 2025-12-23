@@ -25,7 +25,7 @@ class _MessageComposerState extends State<MessageComposer> {
   @override
   void initState() {
     super.initState();
-    _targetController = TextEditingController(text: widget.initialTarget ?? '');
+    _targetController = TextEditingController(text: widget.initialTarget ?? 'CQ');
     _messageController = TextEditingController();
   }
 
