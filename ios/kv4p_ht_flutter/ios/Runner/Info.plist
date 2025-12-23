@@ -62,5 +62,11 @@
 	<!-- Microphone Permission -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>KV4P-HT needs microphone access to transmit audio over the radio</string>
+
+	<!-- File Sharing (allows access to Documents folder via Finder) -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 </dict>
 </plist>

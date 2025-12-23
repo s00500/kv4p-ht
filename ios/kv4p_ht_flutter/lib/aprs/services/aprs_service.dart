@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:kv4p_ht/audio/audio_service.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:kv4p_ht/protocol/radio_service.dart';
 import '../afsk/afsk_multi_demodulator.dart';
 import '../afsk/afsk_modulator.dart';
@@ -262,6 +264,9 @@ class AprsService {
       final audioSamples = _resample48kTo16k(audioSamples48k);
       print('[AprsService] Generated ${audioSamples48k.length} samples @ 48kHz -> ${audioSamples.length} samples @ 16kHz (${(audioSamples.length / 16000.0 * 1000).round()}ms)');
 
+      // DEBUG: Save pre-Opus audio to file for analysis
+      await _saveDebugAudio(audioSamples, '16k_pre_opus');
+
       // Disable filters for clean AFSK transmission
       await _radioService.setFilters(
         preEmphasis: false,
@@ -305,6 +310,11 @@ class AprsService {
           continue;
         }
 
+        // DEBUG: Log first few frame sizes
+        if (chunksSent < 5) {
+          print('[AprsService] DEBUG: Opus frame $chunksSent = ${opusData.length} bytes');
+        }
+
         // Send via radio service
         await _radioService.sendTxAudio(opusData);
         chunksSent++;
@@ -346,6 +356,58 @@ class AprsService {
       await Future.delayed(const Duration(milliseconds: 20));
     }
   }
+
+  /// Save debug audio to file for analysis
+  Future<void> _saveDebugAudio(Float32List samples, String name) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      final path = '${dir.path}/aprs_debug_${name}_$timestamp.wav';
+
+      // Write WAV file
+      final file = File(path);
+      final sink = file.openWrite();
+
+      final numSamples = samples.length;
+      const sampleRate = 16000;
+      final dataSize = numSamples * 2;
+      final fileSize = 36 + dataSize;
+
+      // WAV header
+      sink.add([0x52, 0x49, 0x46, 0x46]); // RIFF
+      sink.add(_int32le(fileSize));
+      sink.add([0x57, 0x41, 0x56, 0x45]); // WAVE
+      sink.add([0x66, 0x6D, 0x74, 0x20]); // fmt
+      sink.add(_int32le(16)); // chunk size
+      sink.add(_int16le(1));  // PCM format
+      sink.add(_int16le(1));  // mono
+      sink.add(_int32le(sampleRate));
+      sink.add(_int32le(sampleRate * 2)); // byte rate
+      sink.add(_int16le(2));  // block align
+      sink.add(_int16le(16)); // bits per sample
+      sink.add([0x64, 0x61, 0x74, 0x61]); // data
+      sink.add(_int32le(dataSize));
+
+      // Audio data
+      final bytes = ByteData(dataSize);
+      for (int i = 0; i < numSamples; i++) {
+        final sample = (samples[i] * 32767).round().clamp(-32768, 32767);
+        bytes.setInt16(i * 2, sample, Endian.little);
+      }
+      sink.add(bytes.buffer.asUint8List());
+
+      await sink.close();
+      print('[AprsService] DEBUG: Saved audio to $path');
+    } catch (e) {
+      print('[AprsService] DEBUG: Failed to save audio: $e');
+    }
+  }
+
+  List<int> _int16le(int value) => [value & 0xFF, (value >> 8) & 0xFF];
+  List<int> _int32le(int value) => [
+    value & 0xFF, (value >> 8) & 0xFF,
+    (value >> 16) & 0xFF, (value >> 24) & 0xFF
+  ];
 
   /// Resample audio from 48kHz to 16kHz (ratio 3:1)
   /// Uses simple averaging for anti-aliasing
