@@ -33,7 +33,8 @@ enum SendCommand {
   config(0x06),
   txAudio(0x07),
   highLow(0x08),
-  rssi(0x09);
+  rssi(0x09),
+  aprs(0x0A);  // Send AX.25 frame, ESP32 generates AFSK
 
   final int value;
   const SendCommand(this.value);

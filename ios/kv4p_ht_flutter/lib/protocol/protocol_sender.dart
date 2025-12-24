@@ -131,4 +131,10 @@ class ProtocolSender {
   Future<void> sendTxAudio(Uint8List opusData) {
     return sendCommand(SendCommand.txAudio, opusData);
   }
+
+  /// Send APRS packet (AX.25 frame with CRC)
+  /// ESP32 will generate AFSK audio and transmit automatically
+  Future<void> sendAprsPacket(Uint8List ax25Frame) {
+    return sendCommand(SendCommand.aprs, ax25Frame);
+  }
 }

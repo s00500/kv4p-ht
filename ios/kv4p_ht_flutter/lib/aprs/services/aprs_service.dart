@@ -234,7 +234,8 @@ class AprsService {
     await _transmitPacket(packet);
   }
 
-  /// Transmit an APRS packet
+  /// Transmit an APRS packet using ESP32's native AFSK generation
+  /// This bypasses Opus encoding which corrupts AFSK signals
   Future<void> _transmitPacket(AprsPacket packet) async {
     if (_isTransmitting) {
       throw StateError('Already transmitting');
@@ -252,86 +253,20 @@ class AprsService {
         payload: packet.payload,
       );
 
-      // Get frame bytes with CRC
+      // Get frame bytes with CRC (ESP32 will generate AFSK)
       final frameWithCrc = ax25Packet.rawBytes;
-      print('[AprsService] TX frame: ${frameWithCrc.length} bytes');
+      print('[AprsService] Sending ${frameWithCrc.length} byte AX.25 frame to ESP32 for AFSK TX');
 
-      // Prepare modulator and generate AFSK audio at 48kHz (smooth waveforms)
-      _modulator.prepareToTransmit(frameWithCrc);
-      final audioSamples48k = _modulator.generateAllSamples();
+      // Send directly to ESP32 - it handles PTT, AFSK generation, and everything
+      await _radioService.sendAprsPacket(frameWithCrc);
 
-      // Resample from 48kHz to 16kHz (ratio 3:1) to match ESP32 decoder
-      final audioSamples = _resample48kTo16k(audioSamples48k);
-      print('[AprsService] Generated ${audioSamples48k.length} samples @ 48kHz -> ${audioSamples.length} samples @ 16kHz (${(audioSamples.length / 16000.0 * 1000).round()}ms)');
-
-      // DEBUG: Save pre-Opus audio to file for analysis
-      await _saveDebugAudio(audioSamples, '16k_pre_opus');
-
-      // Disable filters for clean AFSK transmission
-      await _radioService.setFilters(
-        preEmphasis: false,
-        highPass: false,
-        lowPass: false,
-      );
-
-      // Start PTT
-      await _radioService.startPtt();
-
-      // Send silent frames before data (like Android app does)
-      // This keeps the audio pipeline flowing and radio transmitting stably
-      await _sendSilentFrames(1100);
-
-      // Send audio in chunks (Opus frame size = 320 samples = 20ms at 16kHz, matching ESP32)
-      const samplesPerChunk = 320;
-      final totalChunks = (audioSamples.length / samplesPerChunk).ceil();
-      print('[AprsService] Sending $totalChunks audio chunks...');
-
-      int chunksSent = 0;
-      final txStart = DateTime.now();
-
-      for (int i = 0; i < audioSamples.length; i += samplesPerChunk) {
-        final end = (i + samplesPerChunk).clamp(0, audioSamples.length);
-        final chunk = audioSamples.sublist(i, end);
-
-        // Convert Float32 to Int16
-        final int16Chunk = Int16List(samplesPerChunk);
-        for (int j = 0; j < chunk.length; j++) {
-          int16Chunk[j] = (chunk[j] * 32767).round().clamp(-32768, 32767);
-        }
-        // Zero-pad if last chunk is shorter
-        for (int j = chunk.length; j < samplesPerChunk; j++) {
-          int16Chunk[j] = 0;
-        }
-
-        // Encode to Opus using audio mode (preserves AFSK tones better than VOIP mode)
-        final opusData = _audioService.encodeAprsPcm(int16Chunk);
-        if (opusData == null) {
-          print('[AprsService] Warning: Failed to encode audio chunk $chunksSent');
-          continue;
-        }
-
-        // DEBUG: Log first few frame sizes
-        if (chunksSent < 5) {
-          print('[AprsService] DEBUG: Opus frame $chunksSent = ${opusData.length} bytes');
-        }
-
-        // Send via radio service
-        await _radioService.sendTxAudio(opusData);
-        chunksSent++;
-
-        // Pace the transmission to match real-time audio (20ms per frame at 16kHz)
-        await Future.delayed(const Duration(milliseconds: 20));
-      }
-
-      final txDuration = DateTime.now().difference(txStart).inMilliseconds;
-      print('[AprsService] Sent $chunksSent chunks in ${txDuration}ms');
-
-      // Send silent frames after data (like Android app does)
-      // This ensures all audio has played before releasing PTT
-      await _sendSilentFrames(700);
-
-      // Stop PTT
-      await _radioService.stopPtt();
+      // Wait for transmission to complete (estimate based on frame size)
+      // ~50 preamble flags + frame + 3 postamble flags, at 1200 baud
+      // Plus PTT stabilization time
+      final estimatedBits = (50 + frameWithCrc.length + 3) * 8;
+      final estimatedMs = (estimatedBits / 1200 * 1000).round() + 200; // 200ms for PTT
+      print('[AprsService] Waiting ${estimatedMs}ms for TX to complete...');
+      await Future.delayed(Duration(milliseconds: estimatedMs));
 
       print('[AprsService] TX complete: ${packet.source} > ${packet.destination}');
     } finally {

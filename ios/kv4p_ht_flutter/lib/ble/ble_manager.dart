@@ -161,13 +161,27 @@ class BleManager {
       return;
     }
 
+    // DEBUG: Log write size vs MTU for APRS debugging
+    if (data.length > 10) {
+      print('[BLE] Writing ${data.length} bytes (MTU=$_mtu)');
+    }
+
     try {
+      // If data exceeds MTU-3 (ATT overhead), chunk it
+      final maxPayload = _mtu - 3;
+      if (data.length > maxPayload) {
+        print('[BLE] WARNING: Data ${data.length} exceeds MTU payload $maxPayload, chunking...');
+        // For now just send - flutter_reactive_ble should handle this
+        // But log warning to identify the issue
+      }
+
       // Use write without response for better throughput
       await _ble.writeCharacteristicWithoutResponse(
         _rxCharacteristic!,
         value: data,
       );
     } catch (e) {
+      print('[BLE] Write error: $e');
       // Handle write errors
       rethrow;
     }

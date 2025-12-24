@@ -89,8 +89,8 @@ void processTxAudio(uint8_t *opusData, size_t opusLen) {
   int decodedSamples = decodeOpusFrame(opusData, opusLen, txPcmBuffer, OPUS_FRAME_SIZE);
 
   txFrameCount++;
-  if (txFrameCount <= 5 || txFrameCount % 50 == 0) {
-    // Log first few frames and then periodically
+  // Log first 5, frames 50-70 (where AFSK should be after 55-frame preamble), and every 50th
+  if (txFrameCount <= 5 || (txFrameCount >= 50 && txFrameCount <= 70) || txFrameCount % 50 == 0) {
     int16_t maxAmp = 0;
     for (int i = 0; i < min(decodedSamples, 320); i++) {
       if (abs(txPcmBuffer[i]) > maxAmp) maxAmp = abs(txPcmBuffer[i]);

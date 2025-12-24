@@ -29,11 +29,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "opus_codec.h"
 #include "rxAudio.h"
 #include "txAudio.h"
+#include "afsk_modulator.h"
 #include "buttons.h"
 #include "utils.h"
 #include "board.h"
 
-const uint16_t FIRMWARE_VER = 16;  // Bumped for BLE support
+const uint16_t FIRMWARE_VER = 17;  // Added APRS/AFSK generation on ESP32
 
 // Set to true to disable USB transport detection (use BLE only, Serial still works for logging)
 #define BLE_ONLY_MODE true
@@ -261,6 +262,61 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
         RSSIState rssiState;
         memcpy(&rssiState, params, sizeof(RSSIState));
         rssiState.on ? rssiOn = true : rssiOn = false;
+      }
+      break;
+    case COMMAND_HOST_APRS:
+      // APRS packet transmission - generate AFSK directly on ESP32
+      // params contains complete AX.25 frame with CRC already appended
+      if (param_len > 0 && param_len <= 512) {
+        Serial.printf("[APRS] Received %d byte AX.25 frame for TX\n", param_len);
+
+        // Disable audio filters for clean AFSK
+        while (!sa818.filters(false, false, false));
+
+        // End RX mode first (this frees the I2S)
+        endI2SRx();
+
+        // Put radio in TX mode
+        txStartTime = millis();
+        digitalWrite(hw.pins.pinPtt, LOW);
+        mode = MODE_TX;
+        _LOGI("MODE_TX (APRS)");
+
+        // Configure I2S output for AFSK
+        auto config = i2sOutput.defaultConfig(TX_MODE);
+        AudioInfo afskInfo(AFSK_SAMPLE_RATE, 1, 16);
+        config.copyFrom(afskInfo);
+        config.pin_data = hw.pins.pinAudioOut;
+        config.pin_ws = 27;
+        config.use_apll = true;
+        config.auto_clear = false;
+        config.signal_type = PDM;
+
+        if (!i2sOutput.begin(config)) {
+          Serial.println("[APRS] ERROR: Failed to start I2S output");
+        } else {
+          Serial.println("[APRS] I2S output started");
+        }
+
+        i2s_zero_dma_buffer(I2S_NUM_0);
+
+        // Small delay for radio to stabilize after PTT
+        delay(100);
+        esp_task_wdt_reset();
+
+        // Generate and transmit AFSK audio
+        transmitAprsPacket(i2sOutput, params, param_len);
+
+        // End I2S TX
+        pinMode(hw.pins.pinAudioOut, INPUT);  // Prevent click
+        i2sOutput.end();
+
+        // Return to RX
+        digitalWrite(hw.pins.pinPtt, HIGH);
+        mode = MODE_RX;
+        initI2SRx();
+        _LOGI("MODE_RX (APRS complete)");
+        esp_task_wdt_reset();
       }
       break;
   }

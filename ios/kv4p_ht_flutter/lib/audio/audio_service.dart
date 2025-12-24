@@ -473,12 +473,13 @@ class OpusCodec {
       application: opus_dart.Application.voip,  // VOIP mode optimized for voice
     );
 
-    // APRS encoder - use 16kHz VOIP mode (matching ESP32 decoder)
-    // We generate AFSK at 48kHz for smooth waveforms, then resample to 16kHz before encoding
+    // APRS encoder - use AUDIO mode for better tonal signal preservation
+    // VOIP mode has aggressive compression that can damage AFSK tones
+    // Note: Android uses VOIP + NARROWBAND, but we can't set bandwidth in opus_dart
     _aprsEncoder = opus_dart.SimpleOpusEncoder(
       sampleRate: sampleRate,  // 16kHz to match ESP32
       channels: channels,
-      application: opus_dart.Application.voip,  // VOIP mode like Android app
+      application: opus_dart.Application.audio,  // AUDIO mode preserves tones better
     );
 
     _isInitialized = true;

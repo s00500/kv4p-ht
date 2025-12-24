@@ -179,6 +179,18 @@ class RadioService {
     await _sender.sendTxAudio(opusData);
   }
 
+  /// Send APRS packet (AX.25 frame with CRC)
+  /// ESP32 will generate AFSK audio and transmit
+  /// This handles PTT automatically - no need to call startPtt/stopPtt
+  Future<void> sendAprsPacket(Uint8List ax25Frame) async {
+    if (_mode != RadioMode.rx && _mode != RadioMode.stopped) {
+      print('[RADIO] Cannot send APRS: already transmitting');
+      return;
+    }
+    print('[RADIO] Sending APRS packet: ${ax25Frame.length} bytes');
+    await _sender.sendAprsPacket(ax25Frame);
+  }
+
   /// Set high/low power
   Future<void> setHighPower(bool isHigh) async {
     _isHighPower = isHigh;
