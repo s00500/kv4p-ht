@@ -31,8 +31,8 @@ static const float AFSK_AMPLITUDE = 0.8f;
 
 // AX.25 flags
 static const uint8_t AX25_FLAG = 0x7E;
-static const int PREAMBLE_FLAGS = 50;  // Number of flags before packet
-static const int POSTAMBLE_FLAGS = 3;  // Number of flags after packet
+static const int PREAMBLE_FLAGS = 80;  // Number of flags before packet (increased for better sync)
+static const int POSTAMBLE_FLAGS = 5;  // Number of flags after packet
 
 // AFSK modulator state
 static float afskPhase = 0;
@@ -134,38 +134,142 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
   afskPhase = 0;
   currentAfskFreq = AFSK_MARK_FREQ;
 
-  // Audio buffer for I2S writes
-  static const int AUDIO_BUFFER_SIZE = 64;
+  // Larger audio buffer for more efficient I2S writes
+  static const int AUDIO_BUFFER_SIZE = 256;
   int16_t audioBuffer[AUDIO_BUFFER_SIZE];
+  int bufferIndex = 0;
+
+  // Helper to flush buffer to I2S
+  auto flushBuffer = [&]() {
+    if (bufferIndex > 0) {
+      size_t bytesToWrite = bufferIndex * sizeof(int16_t);
+      size_t written = 0;
+      while (written < bytesToWrite) {
+        size_t w = output.write((uint8_t*)audioBuffer + written, bytesToWrite - written);
+        written += w;
+        if (w == 0) {
+          delay(1);  // Small delay if buffer full
+        }
+      }
+      bufferIndex = 0;
+    }
+  };
+
+  // Helper to add sample to buffer
+  auto addSample = [&](int16_t sample) {
+    audioBuffer[bufferIndex++] = sample;
+    if (bufferIndex >= AUDIO_BUFFER_SIZE) {
+      flushBuffer();
+    }
+  };
 
   Serial.printf("[APRS] Transmitting %d byte frame with AFSK\n", frameLen);
+  uint32_t startTime = millis();
 
-  // Preamble: flags to let receiver synchronize
-  for (int i = 0; i < PREAMBLE_FLAGS; i++) {
-    generateFlagSamples(output, audioBuffer, AUDIO_BUFFER_SIZE);
+  int totalSamples = 0;
+
+  // Generate all AFSK samples
+  // Preamble flags
+  for (int f = 0; f < PREAMBLE_FLAGS; f++) {
+    // Flag: 01111110 (LSB first)
+    const int flagBits[] = {0, 1, 1, 1, 1, 1, 1, 0};
+    for (int b = 0; b < 8; b++) {
+      // NRZI: toggle on 0
+      if (flagBits[b] == 0) {
+        currentAfskFreq = (currentAfskFreq == AFSK_MARK_FREQ) ? AFSK_SPACE_FREQ : AFSK_MARK_FREQ;
+      }
+      // Generate samples for this bit
+      float phaseIncrement = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
+      for (int s = 0; s < (int)AFSK_SAMPLES_PER_BIT; s++) {
+        int tableIndex = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
+        addSample(sineTable[tableIndex]);
+        afskPhase += phaseIncrement;
+        if (afskPhase >= 2.0f * PI) afskPhase -= 2.0f * PI;
+        totalSamples++;
+      }
+    }
+    if (f % 20 == 0) esp_task_wdt_reset();
   }
+
+  Serial.printf("[APRS] Preamble done, %d samples\n", totalSamples);
 
   // Frame data with bit-stuffing
   int consecutiveOnes = 0;
   for (size_t i = 0; i < frameLen; i++) {
-    consecutiveOnes = generateByteSamples(output, ax25Frame[i], consecutiveOnes, audioBuffer, AUDIO_BUFFER_SIZE);
+    uint8_t byte = ax25Frame[i];
+    for (int b = 0; b < 8; b++) {
+      int bit = (byte >> b) & 1;
 
-    // Feed watchdog periodically
-    if (i % 10 == 0) {
-      esp_task_wdt_reset();
+      // NRZI: toggle on 0
+      if (bit == 0) {
+        currentAfskFreq = (currentAfskFreq == AFSK_MARK_FREQ) ? AFSK_SPACE_FREQ : AFSK_MARK_FREQ;
+      }
+
+      // Generate samples for this bit
+      float phaseIncrement = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
+      for (int s = 0; s < (int)AFSK_SAMPLES_PER_BIT; s++) {
+        int tableIndex = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
+        addSample(sineTable[tableIndex]);
+        afskPhase += phaseIncrement;
+        if (afskPhase >= 2.0f * PI) afskPhase -= 2.0f * PI;
+        totalSamples++;
+      }
+
+      // Bit stuffing
+      if (bit == 1) {
+        consecutiveOnes++;
+        if (consecutiveOnes == 5) {
+          // Insert 0 bit (with NRZI toggle)
+          currentAfskFreq = (currentAfskFreq == AFSK_MARK_FREQ) ? AFSK_SPACE_FREQ : AFSK_MARK_FREQ;
+          float phaseInc = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
+          for (int s = 0; s < (int)AFSK_SAMPLES_PER_BIT; s++) {
+            int tableIndex = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
+            addSample(sineTable[tableIndex]);
+            afskPhase += phaseInc;
+            if (afskPhase >= 2.0f * PI) afskPhase -= 2.0f * PI;
+            totalSamples++;
+          }
+          consecutiveOnes = 0;
+        }
+      } else {
+        consecutiveOnes = 0;
+      }
+    }
+    if (i % 10 == 0) esp_task_wdt_reset();
+  }
+
+  Serial.printf("[APRS] Data done, %d samples\n", totalSamples);
+
+  // Postamble flags
+  for (int f = 0; f < POSTAMBLE_FLAGS; f++) {
+    const int flagBits[] = {0, 1, 1, 1, 1, 1, 1, 0};
+    for (int b = 0; b < 8; b++) {
+      if (flagBits[b] == 0) {
+        currentAfskFreq = (currentAfskFreq == AFSK_MARK_FREQ) ? AFSK_SPACE_FREQ : AFSK_MARK_FREQ;
+      }
+      float phaseIncrement = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
+      for (int s = 0; s < (int)AFSK_SAMPLES_PER_BIT; s++) {
+        int tableIndex = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
+        addSample(sineTable[tableIndex]);
+        afskPhase += phaseIncrement;
+        if (afskPhase >= 2.0f * PI) afskPhase -= 2.0f * PI;
+        totalSamples++;
+      }
     }
   }
 
-  // Postamble: closing flags
-  for (int i = 0; i < POSTAMBLE_FLAGS; i++) {
-    generateFlagSamples(output, audioBuffer, AUDIO_BUFFER_SIZE);
-  }
+  // Flush any remaining samples
+  flushBuffer();
 
-  // Final flush - write some silence to ensure all audio is played
+  // Add silence padding at the end to ensure I2S buffer drains
+  // I2S has internal buffering, so we need extra time
   memset(audioBuffer, 0, sizeof(audioBuffer));
-  for (int i = 0; i < 10; i++) {
+  for (int i = 0; i < 50; i++) {  // ~800ms of silence padding
     output.write((uint8_t*)audioBuffer, sizeof(audioBuffer));
+    if (i % 10 == 0) esp_task_wdt_reset();
   }
 
-  Serial.println("[APRS] AFSK transmission complete");
+  uint32_t duration = millis() - startTime;
+  Serial.printf("[APRS] AFSK complete: %d samples in %d ms (expected %d ms)\n",
+                totalSamples, duration, totalSamples * 1000 / AFSK_SAMPLE_RATE);
 }

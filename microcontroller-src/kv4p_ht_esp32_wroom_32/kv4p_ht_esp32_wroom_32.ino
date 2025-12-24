@@ -307,6 +307,10 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
         // Generate and transmit AFSK audio
         transmitAprsPacket(i2sOutput, params, param_len);
 
+        // Wait for I2S buffer to fully drain
+        delay(500);
+        esp_task_wdt_reset();
+
         // End I2S TX
         pinMode(hw.pins.pinAudioOut, INPUT);  // Prevent click
         i2sOutput.end();
