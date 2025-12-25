@@ -19,19 +19,21 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <Arduino.h>
 #include <AudioTools.h>
+#include <driver/dac.h>
 #include "globals.h"
 
-// AFSK Bell 202 parameters
-static const int AFSK_SAMPLE_RATE = 16000;
+// AFSK Bell 202 parameters - use higher sample rate for cleaner waveforms
+// At 22050 Hz: 1200 Hz = 18.4 samples/cycle, 2200 Hz = 10.0 samples/cycle
+static const int AFSK_SAMPLE_RATE = 22050;  // Higher rate for better AFSK quality
 static const int AFSK_MARK_FREQ = 1200;   // Binary 1
 static const int AFSK_SPACE_FREQ = 2200;  // Binary 0
 static const int AFSK_BAUD_RATE = 1200;
 static const float AFSK_SAMPLES_PER_BIT = (float)AFSK_SAMPLE_RATE / AFSK_BAUD_RATE;
-static const float AFSK_AMPLITUDE = 0.8f;
+static const float AFSK_AMPLITUDE = 0.95f;  // High amplitude for strong signal
 
 // AX.25 flags
 static const uint8_t AX25_FLAG = 0x7E;
-static const int PREAMBLE_FLAGS = 80;  // Number of flags before packet (increased for better sync)
+static const int PREAMBLE_FLAGS = 40;  // Number of flags before packet
 static const int POSTAMBLE_FLAGS = 5;  // Number of flags after packet
 
 // AFSK modulator state
@@ -122,8 +124,9 @@ void generateFlagSamples(I2SStream& output, int16_t* buffer, int bufferSize) {
 
 /**
  * Transmit an AX.25/APRS packet using AFSK modulation
+ * Pre-generates all samples into a buffer, then writes to I2S
  *
- * @param output The I2S output stream (should be configured for 16kHz mono)
+ * @param output The I2S output stream (should be configured for 16kHz mono PDM)
  * @param ax25Frame The complete AX.25 frame WITH FCS/CRC already appended
  * @param frameLen Length of the frame including CRC
  */
@@ -134,64 +137,63 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
   afskPhase = 0;
   currentAfskFreq = AFSK_MARK_FREQ;
 
-  // Larger audio buffer for more efficient I2S writes
-  static const int AUDIO_BUFFER_SIZE = 256;
-  int16_t audioBuffer[AUDIO_BUFFER_SIZE];
-  int bufferIndex = 0;
-
-  // Helper to flush buffer to I2S
-  auto flushBuffer = [&]() {
-    if (bufferIndex > 0) {
-      size_t bytesToWrite = bufferIndex * sizeof(int16_t);
-      size_t written = 0;
-      while (written < bytesToWrite) {
-        size_t w = output.write((uint8_t*)audioBuffer + written, bytesToWrite - written);
-        written += w;
-        if (w == 0) {
-          delay(1);  // Small delay if buffer full
-        }
-      }
-      bufferIndex = 0;
-    }
-  };
-
-  // Helper to add sample to buffer
-  auto addSample = [&](int16_t sample) {
-    audioBuffer[bufferIndex++] = sample;
-    if (bufferIndex >= AUDIO_BUFFER_SIZE) {
-      flushBuffer();
-    }
-  };
-
-  Serial.printf("[APRS] Transmitting %d byte frame with AFSK\n", frameLen);
-  uint32_t startTime = millis();
-
-  int totalSamples = 0;
-
-  // Generate all AFSK samples
-  // Preamble flags
-  for (int f = 0; f < PREAMBLE_FLAGS; f++) {
-    // Flag: 01111110 (LSB first)
-    const int flagBits[] = {0, 1, 1, 1, 1, 1, 1, 0};
-    for (int b = 0; b < 8; b++) {
-      // NRZI: toggle on 0
-      if (flagBits[b] == 0) {
-        currentAfskFreq = (currentAfskFreq == AFSK_MARK_FREQ) ? AFSK_SPACE_FREQ : AFSK_MARK_FREQ;
-      }
-      // Generate samples for this bit
-      float phaseIncrement = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
-      for (int s = 0; s < (int)AFSK_SAMPLES_PER_BIT; s++) {
-        int tableIndex = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
-        addSample(sineTable[tableIndex]);
-        afskPhase += phaseIncrement;
-        if (afskPhase >= 2.0f * PI) afskPhase -= 2.0f * PI;
-        totalSamples++;
-      }
-    }
-    if (f % 20 == 0) esp_task_wdt_reset();
+  // Calculate max samples needed at 22050 Hz:
+  // Preamble: 40 flags * 8 bits * 18.375 samples = ~5880
+  // Frame: ~60 bytes * 8 bits * 18.375 samples = ~8820 (with bit stuffing)
+  // Postamble: 5 flags * 8 bits * 18.375 samples = ~735
+  // Total: ~15400 samples, allocate 20000 to be safe (40KB)
+  static const int MAX_AFSK_SAMPLES = 20000;
+  int16_t* afskBuffer = (int16_t*)malloc(MAX_AFSK_SAMPLES * sizeof(int16_t));
+  if (!afskBuffer) {
+    Serial.println("[APRS] ERROR: Failed to allocate AFSK buffer!");
+    return;
   }
 
-  Serial.printf("[APRS] Preamble done, %d samples\n", totalSamples);
+  Serial.printf("[APRS] Generating AFSK for %d byte frame\n", frameLen);
+
+  // Debug: print first 20 bytes of frame in hex
+  Serial.print("[APRS] Frame hex: ");
+  for (size_t i = 0; i < min(frameLen, (size_t)20); i++) {
+    Serial.printf("%02X ", ax25Frame[i]);
+  }
+  Serial.println(frameLen > 20 ? "..." : "");
+
+  uint32_t genStart = millis();
+
+  int sampleIndex = 0;
+
+  // Track fractional sample position for accurate timing
+  float sampleAccumulator = 0.0f;
+
+  // Helper to add a bit's worth of samples with fractional accumulation
+  auto addBit = [&](int bit) {
+    // NRZI: toggle on 0
+    if (bit == 0) {
+      currentAfskFreq = (currentAfskFreq == AFSK_MARK_FREQ) ? AFSK_SPACE_FREQ : AFSK_MARK_FREQ;
+    }
+    // Generate samples for this bit using fractional accumulation
+    float phaseIncrement = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
+    sampleAccumulator += AFSK_SAMPLES_PER_BIT;
+    int samplesToGenerate = (int)sampleAccumulator;
+    sampleAccumulator -= samplesToGenerate;
+
+    for (int s = 0; s < samplesToGenerate && sampleIndex < MAX_AFSK_SAMPLES; s++) {
+      int tableIndex = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
+      afskBuffer[sampleIndex++] = sineTable[tableIndex];
+      afskPhase += phaseIncrement;
+      if (afskPhase >= 2.0f * PI) afskPhase -= 2.0f * PI;
+    }
+  };
+
+  // Preamble flags (no bit stuffing)
+  for (int f = 0; f < PREAMBLE_FLAGS; f++) {
+    // Flag: 01111110 (LSB first)
+    addBit(0); addBit(1); addBit(1); addBit(1);
+    addBit(1); addBit(1); addBit(1); addBit(0);
+  }
+
+  int preambleSamples = sampleIndex;
+  Serial.printf("[APRS] Preamble: %d samples\n", preambleSamples);
 
   // Frame data with bit-stuffing
   int consecutiveOnes = 0;
@@ -199,77 +201,94 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
     uint8_t byte = ax25Frame[i];
     for (int b = 0; b < 8; b++) {
       int bit = (byte >> b) & 1;
-
-      // NRZI: toggle on 0
-      if (bit == 0) {
-        currentAfskFreq = (currentAfskFreq == AFSK_MARK_FREQ) ? AFSK_SPACE_FREQ : AFSK_MARK_FREQ;
-      }
-
-      // Generate samples for this bit
-      float phaseIncrement = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
-      for (int s = 0; s < (int)AFSK_SAMPLES_PER_BIT; s++) {
-        int tableIndex = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
-        addSample(sineTable[tableIndex]);
-        afskPhase += phaseIncrement;
-        if (afskPhase >= 2.0f * PI) afskPhase -= 2.0f * PI;
-        totalSamples++;
-      }
+      addBit(bit);
 
       // Bit stuffing
       if (bit == 1) {
         consecutiveOnes++;
         if (consecutiveOnes == 5) {
-          // Insert 0 bit (with NRZI toggle)
-          currentAfskFreq = (currentAfskFreq == AFSK_MARK_FREQ) ? AFSK_SPACE_FREQ : AFSK_MARK_FREQ;
-          float phaseInc = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
-          for (int s = 0; s < (int)AFSK_SAMPLES_PER_BIT; s++) {
-            int tableIndex = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
-            addSample(sineTable[tableIndex]);
-            afskPhase += phaseInc;
-            if (afskPhase >= 2.0f * PI) afskPhase -= 2.0f * PI;
-            totalSamples++;
-          }
+          addBit(0);  // Insert stuffed 0
           consecutiveOnes = 0;
         }
       } else {
         consecutiveOnes = 0;
       }
     }
-    if (i % 10 == 0) esp_task_wdt_reset();
   }
 
-  Serial.printf("[APRS] Data done, %d samples\n", totalSamples);
+  int dataSamples = sampleIndex - preambleSamples;
+  Serial.printf("[APRS] Data: %d samples\n", dataSamples);
 
-  // Postamble flags
+  // Postamble flags (no bit stuffing)
   for (int f = 0; f < POSTAMBLE_FLAGS; f++) {
-    const int flagBits[] = {0, 1, 1, 1, 1, 1, 1, 0};
-    for (int b = 0; b < 8; b++) {
-      if (flagBits[b] == 0) {
-        currentAfskFreq = (currentAfskFreq == AFSK_MARK_FREQ) ? AFSK_SPACE_FREQ : AFSK_MARK_FREQ;
-      }
-      float phaseIncrement = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
-      for (int s = 0; s < (int)AFSK_SAMPLES_PER_BIT; s++) {
-        int tableIndex = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
-        addSample(sineTable[tableIndex]);
-        afskPhase += phaseIncrement;
-        if (afskPhase >= 2.0f * PI) afskPhase -= 2.0f * PI;
-        totalSamples++;
-      }
+    addBit(0); addBit(1); addBit(1); addBit(1);
+    addBit(1); addBit(1); addBit(1); addBit(0);
+  }
+
+  int totalSamples = sampleIndex;
+  uint32_t genTime = millis() - genStart;
+  Serial.printf("[APRS] Generated %d samples in %d ms\n", totalSamples, genTime);
+
+  // Log sample statistics
+  int16_t minSample = 32767, maxSample = -32768;
+  for (int i = 0; i < totalSamples; i++) {
+    if (afskBuffer[i] < minSample) minSample = afskBuffer[i];
+    if (afskBuffer[i] > maxSample) maxSample = afskBuffer[i];
+  }
+  Serial.printf("[APRS] Sample range: %d to %d\n", minSample, maxSample);
+
+  // Use direct DAC output instead of I2S/PDM for cleaner AFSK
+  // ESP32 DAC is 8-bit (0-255), GPIO25 is DAC channel 1
+  Serial.println("[APRS] Using direct DAC output for AFSK");
+
+  // Enable DAC output on GPIO25
+  dac_output_enable(DAC_CHANNEL_1);
+
+  uint32_t writeStart = millis();
+
+  // Calculate timing: 16000 samples/sec = 62.5 microseconds per sample
+  const uint32_t SAMPLE_PERIOD_US = 1000000 / AFSK_SAMPLE_RATE;  // 62 us
+
+  // Output samples directly to DAC with precise timing
+  // Use a cycle counter for more precise timing than micros()
+  uint32_t cyclesPerSample = 240000000 / AFSK_SAMPLE_RATE;  // CPU cycles at 240MHz
+  uint32_t startCycle = ESP.getCycleCount();
+
+  for (int i = 0; i < totalSamples; i++) {
+    // Convert 16-bit signed to 8-bit unsigned (DAC range 0-255)
+    // afskBuffer[i] is -32768 to +32767, convert to 0-255
+    uint8_t dacValue = (uint8_t)((afskBuffer[i] + 32768) >> 8);
+    dac_output_voltage(DAC_CHANNEL_1, dacValue);
+
+    // Wait for next sample time using cycle counter
+    uint32_t targetCycle = startCycle + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
+    while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0) {
+      // Busy wait
     }
+
+    // Feed watchdog periodically
+    if (i % 2000 == 0) esp_task_wdt_reset();
   }
 
-  // Flush any remaining samples
-  flushBuffer();
+  uint32_t writeTime = millis() - writeStart;
+  Serial.printf("[APRS] DAC output: %d samples in %d ms\n", totalSamples, writeTime);
 
-  // Add silence padding at the end to ensure I2S buffer drains
-  // I2S has internal buffering, so we need extra time
-  memset(audioBuffer, 0, sizeof(audioBuffer));
-  for (int i = 0; i < 50; i++) {  // ~800ms of silence padding
-    output.write((uint8_t*)audioBuffer, sizeof(audioBuffer));
-    if (i % 10 == 0) esp_task_wdt_reset();
+  // Output silence (center value) for tail - 500ms at 22050 Hz = 11025 samples
+  for (int i = 0; i < 11025; i++) {
+    dac_output_voltage(DAC_CHANNEL_1, 128);
+    // Use cycle-based timing for silence too
+    uint32_t silenceTarget = ESP.getCycleCount() + cyclesPerSample;
+    while ((int32_t)(silenceTarget - ESP.getCycleCount()) > 0);
+    if (i % 2000 == 0) esp_task_wdt_reset();
   }
 
-  uint32_t duration = millis() - startTime;
-  Serial.printf("[APRS] AFSK complete: %d samples in %d ms (expected %d ms)\n",
-                totalSamples, duration, totalSamples * 1000 / AFSK_SAMPLE_RATE);
+  // Disable DAC to avoid interfering with other audio
+  dac_output_disable(DAC_CHANNEL_1);
+
+  // Free the buffer
+  free(afskBuffer);
+
+  uint32_t totalTime = millis() - genStart;
+  Serial.printf("[APRS] Complete: %d samples, expected %d ms, total %d ms\n",
+                totalSamples, totalSamples * 1000 / AFSK_SAMPLE_RATE, totalTime);
 }

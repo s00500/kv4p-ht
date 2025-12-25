@@ -265,7 +265,7 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
       }
       break;
     case COMMAND_HOST_APRS:
-      // APRS packet transmission - generate AFSK directly on ESP32
+      // APRS packet transmission - generate AFSK directly on ESP32 using DAC
       // params contains complete AX.25 frame with CRC already appended
       if (param_len > 0 && param_len <= 512) {
         Serial.printf("[APRS] Received %d byte AX.25 frame for TX\n", param_len);
@@ -273,53 +273,30 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
         // Disable audio filters for clean AFSK
         while (!sa818.filters(false, false, false));
 
-        // End RX mode first (this frees the I2S)
+        // Stop RX audio (don't use setMode to avoid I2S TX init)
         endI2SRx();
 
-        // Put radio in TX mode
-        txStartTime = millis();
+        // Key PTT manually
         digitalWrite(hw.pins.pinPtt, LOW);
         mode = MODE_TX;
-        _LOGI("MODE_TX (APRS)");
-
-        // Configure I2S output for AFSK
-        auto config = i2sOutput.defaultConfig(TX_MODE);
-        AudioInfo afskInfo(AFSK_SAMPLE_RATE, 1, 16);
-        config.copyFrom(afskInfo);
-        config.pin_data = hw.pins.pinAudioOut;
-        config.pin_ws = 27;
-        config.use_apll = true;
-        config.auto_clear = false;
-        config.signal_type = PDM;
-
-        if (!i2sOutput.begin(config)) {
-          Serial.println("[APRS] ERROR: Failed to start I2S output");
-        } else {
-          Serial.println("[APRS] I2S output started");
-        }
-
-        i2s_zero_dma_buffer(I2S_NUM_0);
 
         // Small delay for radio to stabilize after PTT
         delay(100);
         esp_task_wdt_reset();
 
-        // Generate and transmit AFSK audio
+        // Generate and transmit AFSK audio using direct DAC output
         transmitAprsPacket(i2sOutput, params, param_len);
 
-        // Wait for I2S buffer to fully drain
-        delay(500);
+        // Small delay after transmission
+        delay(100);
         esp_task_wdt_reset();
 
-        // End I2S TX
-        pinMode(hw.pins.pinAudioOut, INPUT);  // Prevent click
-        i2sOutput.end();
-
-        // Return to RX
+        // Unkey PTT and return to RX mode
         digitalWrite(hw.pins.pinPtt, HIGH);
         mode = MODE_RX;
         initI2SRx();
-        _LOGI("MODE_RX (APRS complete)");
+
+        _LOGI("APRS TX complete");
         esp_task_wdt_reset();
       }
       break;
