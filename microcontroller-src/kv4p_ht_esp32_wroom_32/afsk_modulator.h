@@ -20,28 +20,37 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <Arduino.h>
 #include <AudioTools.h>
 #include <driver/dac.h>
+#include <driver/sigmadelta.h>
 #include "globals.h"
 
-// AFSK Bell 202 parameters - use higher sample rate for cleaner waveforms
-// At 22050 Hz: 1200 Hz = 18.4 samples/cycle, 2200 Hz = 10.0 samples/cycle
-static const int AFSK_SAMPLE_RATE = 22050;  // Higher rate for better AFSK quality
-static const int AFSK_MARK_FREQ = 1200;   // Binary 1
-static const int AFSK_SPACE_FREQ = 2200;  // Binary 0
-static const int AFSK_BAUD_RATE = 1200;
-static const float AFSK_SAMPLES_PER_BIT = (float)AFSK_SAMPLE_RATE / AFSK_BAUD_RATE;
-static const float AFSK_AMPLITUDE = 0.95f;  // High amplitude for strong signal
+// Use sigma-delta for cleaner audio output (vs direct 8-bit DAC)
+// Sigma-delta provides better frequency response and less quantization noise
+#define USE_SIGMADELTA_OUTPUT 1
+#define SIGMADELTA_GPIO GPIO_NUM_25
+#define SIGMADELTA_PRESCALE 80  // Clock prescaler for sigma-delta
 
-// AX.25 flags
-static const uint8_t AX25_FLAG = 0x7E;
-static const int PREAMBLE_FLAGS = 40;  // Number of flags before packet
-static const int POSTAMBLE_FLAGS = 5;  // Number of flags after packet
+// AFSK Bell 202 parameters
+// At 22050 Hz: 1200 Hz = 18.4 samples/cycle, 2200 Hz = 10 samples/cycle
+// Using original sample rate to fit in fragmented heap memory
+static const int AFSK_SAMPLE_RATE       = 22050;  // Fits in memory with longer preamble
+static const int AFSK_MARK_FREQ         = 1200;   // Binary 1
+static const int AFSK_SPACE_FREQ        = 2200;   // Binary 0
+static const int AFSK_BAUD_RATE         = 1200;
+static const float AFSK_SAMPLES_PER_BIT = (float)AFSK_SAMPLE_RATE / AFSK_BAUD_RATE;
+static const float AFSK_AMPLITUDE       = 0.95f;  // High amplitude for strong signal
+
+// AX.25 flags - longer preamble helps receivers lock onto the signal
+static const uint8_t AX25_FLAG   = 0x7E;
+static const int PREAMBLE_FLAGS  = 50;  // Increased from 40 - fits in ESP32 memory
+static const int POSTAMBLE_FLAGS = 8;   // Increased from 5 for cleaner packet end
 
 // AFSK modulator state
-static float afskPhase = 0;
+static float afskPhase     = 0;
 static int currentAfskFreq = AFSK_MARK_FREQ;
 
 // Pre-computed sine table for faster generation
-static const int SINE_TABLE_SIZE = 256;
+// 512 entries (vs 256) reduces interpolation error for smoother waveforms
+static const int SINE_TABLE_SIZE = 512;
 static int16_t sineTable[SINE_TABLE_SIZE];
 static bool sineTableInitialized = false;
 
@@ -54,37 +63,54 @@ void initSineTable() {
 }
 
 /**
- * Test function: Output pure sine waves to verify DAC timing
+ * Test function: Output pure sine waves to verify output timing
  * Outputs 500ms of 1200 Hz, then 500ms of 2200 Hz
- * Uses CPU cycle counting for precise timing with interrupts disabled
+ * Uses CPU cycle counting for precise timing
  */
 void testAfskTones() {
   initSineTable();
 
-  dac_output_enable(DAC_CHANNEL_1);
-
   // Use cycle-based timing for precision
-  uint32_t cpuFreqHz = ESP.getCpuFreqMHz() * 1000000UL;
+  uint32_t cpuFreqHz       = ESP.getCpuFreqMHz() * 1000000UL;
   uint32_t cyclesPerSample = cpuFreqHz / AFSK_SAMPLE_RATE;
 
   Serial.printf("[AFSK TEST] CPU: %d MHz, cycles/sample: %d\n", ESP.getCpuFreqMHz(), cyclesPerSample);
   Serial.printf("[AFSK TEST] Sample rate: %d Hz\n", AFSK_SAMPLE_RATE);
-  Serial.println("[AFSK TEST] Playing 1200 Hz for 500ms...");
 
+#if USE_SIGMADELTA_OUTPUT
+  Serial.println("[AFSK TEST] Using sigma-delta output");
+  sigmadelta_config_t sigmadelta_cfg = {
+    .channel             = SIGMADELTA_CHANNEL_0,
+    .sigmadelta_duty     = 0,
+    .sigmadelta_prescale = SIGMADELTA_PRESCALE,
+    .sigmadelta_gpio     = SIGMADELTA_GPIO,
+  };
+  sigmadelta_config(&sigmadelta_cfg);
+#else
+  Serial.println("[AFSK TEST] Using direct DAC output");
+  dac_output_enable(DAC_CHANNEL_1);
+#endif
+
+  Serial.println("[AFSK TEST] Playing 1200 Hz for 500ms...");
   esp_task_wdt_reset();
 
   // 1200 Hz test tone - 500ms
-  float phase = 0;
+  float phase        = 0;
   float phaseInc1200 = 2.0f * PI * 1200.0f / AFSK_SAMPLE_RATE;
-  int samples500ms = AFSK_SAMPLE_RATE / 2;  // 500ms worth
+  int samples500ms   = AFSK_SAMPLE_RATE / 2;  // 500ms worth
 
   uint32_t startCycle = ESP.getCycleCount();
-  uint32_t startMs = millis();
+  uint32_t startMs    = millis();
 
   for (int i = 0; i < samples500ms; i++) {
     int tableIndex = (int)(phase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
+#if USE_SIGMADELTA_OUTPUT
+    int8_t duty = (int8_t)((sineTable[tableIndex] * 108) >> 15);
+    sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, duty);
+#else
     uint8_t dacValue = (uint8_t)((sineTable[tableIndex] + 32768) >> 8);
     dac_output_voltage(DAC_CHANNEL_1, dacValue);
+#endif
     phase += phaseInc1200;
     if (phase >= 2.0f * PI) phase -= 2.0f * PI;
 
@@ -103,12 +129,17 @@ void testAfskTones() {
   float phaseInc2200 = 2.0f * PI * 2200.0f / AFSK_SAMPLE_RATE;
 
   startCycle = ESP.getCycleCount();
-  startMs = millis();
+  startMs    = millis();
 
   for (int i = 0; i < samples500ms; i++) {
     int tableIndex = (int)(phase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
+#if USE_SIGMADELTA_OUTPUT
+    int8_t duty = (int8_t)((sineTable[tableIndex] * 108) >> 15);
+    sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, duty);
+#else
     uint8_t dacValue = (uint8_t)((sineTable[tableIndex] + 32768) >> 8);
     dac_output_voltage(DAC_CHANNEL_1, dacValue);
+#endif
     phase += phaseInc2200;
     if (phase >= 2.0f * PI) phase -= 2.0f * PI;
 
@@ -120,8 +151,12 @@ void testAfskTones() {
   Serial.printf("[AFSK TEST] 2200 Hz done in %d ms (expected 500)\n", elapsed2200Ms);
 
   // Silence
+#if USE_SIGMADELTA_OUTPUT
+  sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, 0);
+#else
   dac_output_voltage(DAC_CHANNEL_1, 128);
   dac_output_disable(DAC_CHANNEL_1);
+#endif
 
   esp_task_wdt_reset();
   Serial.println("[AFSK TEST] Complete - check spectrogram for 1200/2200 Hz tones");
@@ -130,8 +165,8 @@ void testAfskTones() {
 // Generate a single AFSK sample
 inline int16_t generateAfskSample() {
   float phaseIncrement = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
-  int tableIndex = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
-  int16_t sample = sineTable[tableIndex];
+  int tableIndex       = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
+  int16_t sample       = sineTable[tableIndex];
   afskPhase += phaseIncrement;
   if (afskPhase >= 2.0f * PI) {
     afskPhase -= 2.0f * PI;
@@ -148,7 +183,7 @@ void generateBitSamples(I2SStream& output, int bit, int16_t* buffer, int bufferS
   }
 
   int samplesForBit = (int)AFSK_SAMPLES_PER_BIT;
-  int bufferIndex = 0;
+  int bufferIndex   = 0;
 
   for (int i = 0; i < samplesForBit; i++) {
     buffer[bufferIndex++] = generateAfskSample();
@@ -208,16 +243,17 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
   initSineTable();
 
   // Reset modulator state
-  afskPhase = 0;
+  afskPhase       = 0;
   currentAfskFreq = AFSK_MARK_FREQ;
 
-  // Calculate max samples needed at 22050 Hz:
-  // Preamble: 40 flags * 8 bits * 18.375 samples = ~5880
-  // Frame: ~60 bytes * 8 bits * 18.375 samples = ~8820 (with bit stuffing)
-  // Postamble: 5 flags * 8 bits * 18.375 samples = ~735
-  // Total: ~15400 samples, allocate 20000 to be safe (40KB)
+  // Calculate max samples needed at 22050 Hz (~18.4 samples/bit):
+  // Preamble: 50 flags * 8 bits * 18.4 samples = ~7350
+  // Frame: ~50 bytes * 8 bits * 18.4 samples (with stuffing) = ~8300
+  // Postamble: 8 flags * 8 bits * 18.4 samples = ~1176
+  // Total: ~17000 samples for typical APRS frames (40KB buffer has headroom)
+  // Note: Heap is fragmented, so we use smaller buffer that can be allocated
   static const int MAX_AFSK_SAMPLES = 20000;
-  int16_t* afskBuffer = (int16_t*)malloc(MAX_AFSK_SAMPLES * sizeof(int16_t));
+  int16_t* afskBuffer               = (int16_t*)malloc(MAX_AFSK_SAMPLES * sizeof(int16_t));
   if (!afskBuffer) {
     Serial.println("[APRS] ERROR: Failed to allocate AFSK buffer!");
     return;
@@ -252,7 +288,7 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
     sampleAccumulator -= samplesToGenerate;
 
     for (int s = 0; s < samplesToGenerate && sampleIndex < MAX_AFSK_SAMPLES; s++) {
-      int tableIndex = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
+      int tableIndex            = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
       afskBuffer[sampleIndex++] = sineTable[tableIndex];
       afskPhase += phaseIncrement;
       if (afskPhase >= 2.0f * PI) afskPhase -= 2.0f * PI;
@@ -262,8 +298,14 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
   // Preamble flags (no bit stuffing)
   for (int f = 0; f < PREAMBLE_FLAGS; f++) {
     // Flag: 01111110 (LSB first)
-    addBit(0); addBit(1); addBit(1); addBit(1);
-    addBit(1); addBit(1); addBit(1); addBit(0);
+    addBit(0);
+    addBit(1);
+    addBit(1);
+    addBit(1);
+    addBit(1);
+    addBit(1);
+    addBit(1);
+    addBit(0);
   }
 
   int preambleSamples = sampleIndex;
@@ -295,8 +337,14 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
 
   // Postamble flags (no bit stuffing)
   for (int f = 0; f < POSTAMBLE_FLAGS; f++) {
-    addBit(0); addBit(1); addBit(1); addBit(1);
-    addBit(1); addBit(1); addBit(1); addBit(0);
+    addBit(0);
+    addBit(1);
+    addBit(1);
+    addBit(1);
+    addBit(1);
+    addBit(1);
+    addBit(1);
+    addBit(0);
   }
 
   int totalSamples = sampleIndex;
@@ -311,30 +359,46 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
   }
   Serial.printf("[APRS] Sample range: %d to %d\n", minSample, maxSample);
 
-  // Use direct DAC output instead of I2S/PDM for cleaner AFSK
-  // ESP32 DAC is 8-bit (0-255), GPIO25 is DAC channel 1
-  Serial.println("[APRS] Using direct DAC output for AFSK");
-
-  // Enable DAC output on GPIO25
-  dac_output_enable(DAC_CHANNEL_1);
-
-  uint32_t writeStart = millis();
-
   // Get actual CPU frequency - CRITICAL: do not hardcode!
-  uint32_t cpuFreqHz = ESP.getCpuFreqMHz() * 1000000UL;
+  uint32_t cpuFreqHz       = ESP.getCpuFreqMHz() * 1000000UL;
   uint32_t cyclesPerSample = cpuFreqHz / AFSK_SAMPLE_RATE;
 
   Serial.printf("[APRS] CPU: %d MHz, cycles/sample: %d\n", ESP.getCpuFreqMHz(), cyclesPerSample);
 
+#if USE_SIGMADELTA_OUTPUT
+  // Sigma-delta modulation provides cleaner audio than direct 8-bit DAC
+  // Better frequency response and less quantization noise
+  Serial.println("[APRS] Using sigma-delta output for AFSK");
+
+  sigmadelta_config_t sigmadelta_cfg = {
+    .channel             = SIGMADELTA_CHANNEL_0,
+    .sigmadelta_duty     = 0,
+    .sigmadelta_prescale = SIGMADELTA_PRESCALE,
+    .sigmadelta_gpio     = SIGMADELTA_GPIO,
+  };
+  sigmadelta_config(&sigmadelta_cfg);
+#else
+  // Fallback to direct DAC output
+  Serial.println("[APRS] Using direct DAC output for AFSK");
+  dac_output_enable(DAC_CHANNEL_1);
+#endif
+
+  uint32_t writeStart = millis();
+
   // Feed watchdog before starting - we'll be in a tight loop
   esp_task_wdt_reset();
 
-  // Output silence at START - 300ms for radio/receiver to stabilize (TXD)
-  Serial.println("[APRS] Outputting 300ms lead-in silence...");
-  int leadInSamples = (AFSK_SAMPLE_RATE * 300) / 1000;  // 300ms
+  // Output silence at START - 500ms for radio/receiver to stabilize (TXD)
+  // Increased from 300ms - some radios/receivers need more time to lock
+  Serial.println("[APRS] Outputting 500ms lead-in silence...");
+  int leadInSamples   = (AFSK_SAMPLE_RATE * 500) / 1000;  // 500ms
   uint32_t startCycle = ESP.getCycleCount();
   for (int i = 0; i < leadInSamples; i++) {
+#if USE_SIGMADELTA_OUTPUT
+    sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, 0);  // Mid-point = silence
+#else
     dac_output_voltage(DAC_CHANNEL_1, 128);  // Mid-point = silence
+#endif
     uint32_t targetCycle = startCycle + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
     while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0);
   }
@@ -344,23 +408,34 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
 
   // Output AFSK data
   uint32_t startMs = millis();
-  startCycle = ESP.getCycleCount();
+  startCycle       = ESP.getCycleCount();
 
   for (int i = 0; i < totalSamples; i++) {
+#if USE_SIGMADELTA_OUTPUT
+    // Convert 16-bit signed to sigma-delta duty (-127 to +127)
+    // Scale down slightly to avoid clipping (use 85% of range like ESP32APRS)
+    int8_t duty = (int8_t)((afskBuffer[i] * 108) >> 15);  // ~85% of 127
+    sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, duty);
+#else
     // Convert 16-bit signed to 8-bit unsigned (DAC range 0-255)
     uint8_t dacValue = (uint8_t)((afskBuffer[i] + 32768) >> 8);
     dac_output_voltage(DAC_CHANNEL_1, dacValue);
+#endif
 
     // Wait for next sample time using cycle counter
     uint32_t targetCycle = startCycle + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
     while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0);
   }
 
-  // Output silence at END - 200ms tail
-  int tailSamples = (AFSK_SAMPLE_RATE * 200) / 1000;  // 200ms
+  // Output silence at END - 300ms tail (increased from 200ms)
+  int tailSamples       = (AFSK_SAMPLE_RATE * 300) / 1000;  // 300ms
   uint32_t silenceStart = ESP.getCycleCount();
   for (int i = 0; i < tailSamples; i++) {
+#if USE_SIGMADELTA_OUTPUT
+    sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, 0);
+#else
     dac_output_voltage(DAC_CHANNEL_1, 128);
+#endif
     uint32_t silenceTarget = silenceStart + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
     while ((int32_t)(silenceTarget - ESP.getCycleCount()) > 0);
   }
@@ -369,11 +444,16 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
   esp_task_wdt_reset();
 
   uint32_t writeTime = millis() - startMs;
-  Serial.printf("[APRS] DAC output: %d samples in %d ms (expected %d ms)\n",
+  Serial.printf("[APRS] Output: %d samples in %d ms (expected %d ms)\n",
                 totalSamples, writeTime, totalSamples * 1000 / AFSK_SAMPLE_RATE);
 
+#if USE_SIGMADELTA_OUTPUT
+  // Set to mid-point and leave configured (less setup overhead next time)
+  sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, 0);
+#else
   // Disable DAC to avoid interfering with other audio
   dac_output_disable(DAC_CHANNEL_1);
+#endif
 
   // Free the buffer
   free(afskBuffer);
