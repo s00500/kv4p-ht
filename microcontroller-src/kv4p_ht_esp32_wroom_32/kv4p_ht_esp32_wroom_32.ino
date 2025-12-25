@@ -270,8 +270,9 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
       if (param_len > 0 && param_len <= 512) {
         Serial.printf("[APRS] Received %d byte AX.25 frame for TX\n", param_len);
 
-        // Disable audio filters for clean AFSK
-        while (!sa818.filters(false, false, false));
+        // Enable pre-emphasis for AFSK (compensates for FM de-emphasis on RX)
+        // Parameters: pre-emphasis, high-pass, low-pass
+        while (!sa818.filters(true, false, false));
 
         // Stop RX audio (don't use setMode to avoid I2S TX init)
         endI2SRx();

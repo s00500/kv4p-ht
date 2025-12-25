@@ -327,12 +327,24 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
   Serial.printf("[APRS] CPU: %d MHz, cycles/sample: %d\n", ESP.getCpuFreqMHz(), cyclesPerSample);
 
   // Feed watchdog before starting - we'll be in a tight loop
-  // Total time: ~700ms for typical packet, well under 10s WDT timeout
   esp_task_wdt_reset();
 
-  // Use CPU cycle counting for precise timing
+  // Output silence at START - 300ms for radio/receiver to stabilize (TXD)
+  Serial.println("[APRS] Outputting 300ms lead-in silence...");
+  int leadInSamples = (AFSK_SAMPLE_RATE * 300) / 1000;  // 300ms
   uint32_t startCycle = ESP.getCycleCount();
+  for (int i = 0; i < leadInSamples; i++) {
+    dac_output_voltage(DAC_CHANNEL_1, 128);  // Mid-point = silence
+    uint32_t targetCycle = startCycle + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
+    while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0);
+  }
+
+  esp_task_wdt_reset();
+  Serial.println("[APRS] Outputting AFSK data...");
+
+  // Output AFSK data
   uint32_t startMs = millis();
+  startCycle = ESP.getCycleCount();
 
   for (int i = 0; i < totalSamples; i++) {
     // Convert 16-bit signed to 8-bit unsigned (DAC range 0-255)
@@ -344,10 +356,10 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
     while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0);
   }
 
-  // Output silence (center value) for tail - 100ms
-  int silenceSamples = AFSK_SAMPLE_RATE / 10;  // 100ms
+  // Output silence at END - 200ms tail
+  int tailSamples = (AFSK_SAMPLE_RATE * 200) / 1000;  // 200ms
   uint32_t silenceStart = ESP.getCycleCount();
-  for (int i = 0; i < silenceSamples; i++) {
+  for (int i = 0; i < tailSamples; i++) {
     dac_output_voltage(DAC_CHANNEL_1, 128);
     uint32_t silenceTarget = silenceStart + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
     while ((int32_t)(silenceTarget - ESP.getCycleCount()) > 0);
