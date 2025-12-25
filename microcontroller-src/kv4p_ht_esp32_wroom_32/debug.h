@@ -193,6 +193,24 @@ void inline debugSetup() {
   printHardwareConfig();
 }
 
+// Forward declaration for AFSK test
+void testAfskTones();
+
 void inline debugLoop() {
   measureLoopFrequency();
+
+  // Check for debug commands on Serial (type 'T' to test AFSK tones)
+  if (Serial.available()) {
+    char c = Serial.peek();
+    if (c == 'T' || c == 't') {
+      Serial.read();  // consume the character
+      Serial.println("[DEBUG] Running AFSK tone test...");
+      digitalWrite(hw.pins.pinPtt, LOW);  // Key PTT
+      delay(100);
+      testAfskTones();
+      delay(100);
+      digitalWrite(hw.pins.pinPtt, HIGH);  // Unkey PTT
+      Serial.println("[DEBUG] AFSK tone test complete");
+    }
+  }
 }

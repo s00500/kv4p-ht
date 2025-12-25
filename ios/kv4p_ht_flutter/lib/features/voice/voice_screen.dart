@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kv4p_ht/audio/audio_service.dart';
+import 'package:kv4p_ht/aprs/services/aprs_service.dart';
 import 'package:kv4p_ht/core/constants/radio_constants.dart';
 import 'package:kv4p_ht/data/datasources/local/database.dart' as db;
 import 'package:kv4p_ht/data/models/channel_memory.dart';
@@ -45,6 +46,9 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   int _reconnectAttempt = 0;
   bool _reconnectFailed = false;
   static const int _maxReconnectAttempts = 3;
+
+  // Test APRS state
+  bool _isSendingTestAprs = false;
 
   @override
   void initState() {
@@ -224,6 +228,53 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
 
     final radioService = ref.read(radioServiceProvider);
     await radioService.stopPtt();
+  }
+
+  Future<void> _sendTestAprs() async {
+    if (_isSendingTestAprs) return;
+
+    setState(() => _isSendingTestAprs = true);
+
+    try {
+      final audioService = ref.read(audioServiceProvider);
+      final radioService = ref.read(radioServiceProvider);
+      final db = ref.read(databaseProvider);
+
+      // Get callsign from settings
+      final callsign = await db.getSetting('aprs_callsign') ?? 'N0CALL';
+      final ssidStr = await db.getSetting('aprs_ssid');
+      final ssid = int.tryParse(ssidStr ?? '7') ?? 7;
+
+      // Create AprsService for sending
+      final aprsService = AprsService(
+        audioService: audioService,
+        radioService: radioService,
+      );
+      aprsService.setCallsign(callsign, ssid: ssid);
+
+      // Send test message to CQ
+      await aprsService.sendMessage('CQ', 'test');
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Test APRS sent to CQ'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('APRS error: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      setState(() => _isSendingTestAprs = false);
+    }
   }
 
   Future<void> _disconnect() async {
@@ -425,11 +476,24 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
             // Bottom controls
             Padding(
               padding: const EdgeInsets.all(24),
-              child: PttButton(
-                enabled: isConnected && radioMode != RadioMode.stopped,
-                isTransmitting: radioMode == RadioMode.tx,
-                onPttDown: _startPtt,
-                onPttUp: _stopPtt,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  // Test APRS button
+                  _TestAprsButton(
+                    enabled: isConnected && radioMode != RadioMode.stopped && !_isSendingTestAprs,
+                    isSending: _isSendingTestAprs,
+                    onTap: _sendTestAprs,
+                  ),
+                  const SizedBox(width: 24),
+                  // PTT button
+                  PttButton(
+                    enabled: isConnected && radioMode != RadioMode.stopped,
+                    isTransmitting: radioMode == RadioMode.tx,
+                    onPttDown: _startPtt,
+                    onPttUp: _stopPtt,
+                  ),
+                ],
               ),
             ),
           ],
@@ -660,6 +724,71 @@ class _StatItem extends StatelessWidget {
           Text(label, style: const TextStyle(color: Colors.white54, fontSize: 9)),
           Text(value, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.bold)),
         ],
+      ),
+    );
+  }
+}
+
+/// Test APRS button for sending test messages
+class _TestAprsButton extends StatelessWidget {
+  final bool enabled;
+  final bool isSending;
+  final VoidCallback onTap;
+
+  const _TestAprsButton({
+    required this.enabled,
+    required this.isSending,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final Color buttonColor;
+    if (!enabled) {
+      buttonColor = Colors.grey;
+    } else if (isSending) {
+      buttonColor = Colors.orange;
+    } else {
+      buttonColor = Colors.blue;
+    }
+
+    return GestureDetector(
+      onTap: enabled ? onTap : null,
+      child: Container(
+        width: 80,
+        height: 80,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: buttonColor,
+          boxShadow: [
+            BoxShadow(
+              color: buttonColor.withAlpha(128),
+              blurRadius: isSending ? 15 : 8,
+              spreadRadius: isSending ? 3 : 1,
+            ),
+          ],
+        ),
+        child: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                isSending ? Icons.send : Icons.cell_tower,
+                size: 28,
+                color: Colors.white,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                isSending ? 'TX...' : 'APRS',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

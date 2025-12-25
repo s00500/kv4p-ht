@@ -53,6 +53,80 @@ void initSineTable() {
   sineTableInitialized = true;
 }
 
+/**
+ * Test function: Output pure sine waves to verify DAC timing
+ * Outputs 500ms of 1200 Hz, then 500ms of 2200 Hz
+ * Uses CPU cycle counting for precise timing with interrupts disabled
+ */
+void testAfskTones() {
+  initSineTable();
+
+  dac_output_enable(DAC_CHANNEL_1);
+
+  // Use cycle-based timing for precision
+  uint32_t cpuFreqHz = ESP.getCpuFreqMHz() * 1000000UL;
+  uint32_t cyclesPerSample = cpuFreqHz / AFSK_SAMPLE_RATE;
+
+  Serial.printf("[AFSK TEST] CPU: %d MHz, cycles/sample: %d\n", ESP.getCpuFreqMHz(), cyclesPerSample);
+  Serial.printf("[AFSK TEST] Sample rate: %d Hz\n", AFSK_SAMPLE_RATE);
+  Serial.println("[AFSK TEST] Playing 1200 Hz for 500ms...");
+
+  esp_task_wdt_reset();
+
+  // 1200 Hz test tone - 500ms
+  float phase = 0;
+  float phaseInc1200 = 2.0f * PI * 1200.0f / AFSK_SAMPLE_RATE;
+  int samples500ms = AFSK_SAMPLE_RATE / 2;  // 500ms worth
+
+  uint32_t startCycle = ESP.getCycleCount();
+  uint32_t startMs = millis();
+
+  for (int i = 0; i < samples500ms; i++) {
+    int tableIndex = (int)(phase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
+    uint8_t dacValue = (uint8_t)((sineTable[tableIndex] + 32768) >> 8);
+    dac_output_voltage(DAC_CHANNEL_1, dacValue);
+    phase += phaseInc1200;
+    if (phase >= 2.0f * PI) phase -= 2.0f * PI;
+
+    // Precise cycle-based wait
+    uint32_t targetCycle = startCycle + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
+    while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0);
+  }
+
+  uint32_t elapsed1200Ms = millis() - startMs;
+  Serial.printf("[AFSK TEST] 1200 Hz done in %d ms (expected 500)\n", elapsed1200Ms);
+
+  esp_task_wdt_reset();
+  Serial.println("[AFSK TEST] Playing 2200 Hz for 500ms...");
+
+  // 2200 Hz test tone - 500ms
+  float phaseInc2200 = 2.0f * PI * 2200.0f / AFSK_SAMPLE_RATE;
+
+  startCycle = ESP.getCycleCount();
+  startMs = millis();
+
+  for (int i = 0; i < samples500ms; i++) {
+    int tableIndex = (int)(phase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
+    uint8_t dacValue = (uint8_t)((sineTable[tableIndex] + 32768) >> 8);
+    dac_output_voltage(DAC_CHANNEL_1, dacValue);
+    phase += phaseInc2200;
+    if (phase >= 2.0f * PI) phase -= 2.0f * PI;
+
+    uint32_t targetCycle = startCycle + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
+    while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0);
+  }
+
+  uint32_t elapsed2200Ms = millis() - startMs;
+  Serial.printf("[AFSK TEST] 2200 Hz done in %d ms (expected 500)\n", elapsed2200Ms);
+
+  // Silence
+  dac_output_voltage(DAC_CHANNEL_1, 128);
+  dac_output_disable(DAC_CHANNEL_1);
+
+  esp_task_wdt_reset();
+  Serial.println("[AFSK TEST] Complete - check spectrogram for 1200/2200 Hz tones");
+}
+
 // Generate a single AFSK sample
 inline int16_t generateAfskSample() {
   float phaseIncrement = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
@@ -246,41 +320,45 @@ void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t fram
 
   uint32_t writeStart = millis();
 
-  // Calculate timing: 16000 samples/sec = 62.5 microseconds per sample
-  const uint32_t SAMPLE_PERIOD_US = 1000000 / AFSK_SAMPLE_RATE;  // 62 us
+  // Get actual CPU frequency - CRITICAL: do not hardcode!
+  uint32_t cpuFreqHz = ESP.getCpuFreqMHz() * 1000000UL;
+  uint32_t cyclesPerSample = cpuFreqHz / AFSK_SAMPLE_RATE;
 
-  // Output samples directly to DAC with precise timing
-  // Use a cycle counter for more precise timing than micros()
-  uint32_t cyclesPerSample = 240000000 / AFSK_SAMPLE_RATE;  // CPU cycles at 240MHz
+  Serial.printf("[APRS] CPU: %d MHz, cycles/sample: %d\n", ESP.getCpuFreqMHz(), cyclesPerSample);
+
+  // Feed watchdog before starting - we'll be in a tight loop
+  // Total time: ~700ms for typical packet, well under 10s WDT timeout
+  esp_task_wdt_reset();
+
+  // Use CPU cycle counting for precise timing
   uint32_t startCycle = ESP.getCycleCount();
+  uint32_t startMs = millis();
 
   for (int i = 0; i < totalSamples; i++) {
     // Convert 16-bit signed to 8-bit unsigned (DAC range 0-255)
-    // afskBuffer[i] is -32768 to +32767, convert to 0-255
     uint8_t dacValue = (uint8_t)((afskBuffer[i] + 32768) >> 8);
     dac_output_voltage(DAC_CHANNEL_1, dacValue);
 
     // Wait for next sample time using cycle counter
     uint32_t targetCycle = startCycle + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
-    while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0) {
-      // Busy wait
-    }
-
-    // Feed watchdog periodically
-    if (i % 2000 == 0) esp_task_wdt_reset();
+    while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0);
   }
 
-  uint32_t writeTime = millis() - writeStart;
-  Serial.printf("[APRS] DAC output: %d samples in %d ms\n", totalSamples, writeTime);
-
-  // Output silence (center value) for tail - 500ms at 22050 Hz = 11025 samples
-  for (int i = 0; i < 11025; i++) {
+  // Output silence (center value) for tail - 100ms
+  int silenceSamples = AFSK_SAMPLE_RATE / 10;  // 100ms
+  uint32_t silenceStart = ESP.getCycleCount();
+  for (int i = 0; i < silenceSamples; i++) {
     dac_output_voltage(DAC_CHANNEL_1, 128);
-    // Use cycle-based timing for silence too
-    uint32_t silenceTarget = ESP.getCycleCount() + cyclesPerSample;
+    uint32_t silenceTarget = silenceStart + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
     while ((int32_t)(silenceTarget - ESP.getCycleCount()) > 0);
-    if (i % 2000 == 0) esp_task_wdt_reset();
   }
+
+  // Feed watchdog after transmission
+  esp_task_wdt_reset();
+
+  uint32_t writeTime = millis() - startMs;
+  Serial.printf("[APRS] DAC output: %d samples in %d ms (expected %d ms)\n",
+                totalSamples, writeTime, totalSamples * 1000 / AFSK_SAMPLE_RATE);
 
   // Disable DAC to avoid interfering with other audio
   dac_output_disable(DAC_CHANNEL_1);
