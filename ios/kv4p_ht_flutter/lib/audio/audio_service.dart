@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter_sound/flutter_sound.dart';
@@ -11,7 +12,7 @@ import 'package:record/record.dart';
 import 'package:kv4p_ht/core/constants/audio_constants.dart';
 
 /// Set to true to enable verbose logging for debugging
-const bool _kDebugLogging = true; // TEMP: RX playback diagnosis
+const bool _kDebugLogging = false;
 
 /// Audio statistics for debug display
 class AudioStats {
@@ -72,6 +73,24 @@ class AudioService {
   // full scale, but the radio's mic input clips above about -23 dBFS: the firmware limits peaks to that
   // (since firmware 18), and this keeps typical speech close to the limit instead of 20 dB above it.
   static const double _txGain = 0.25;
+
+  // Speaker level for received audio. The radio delivers a full-deviation (3 kHz) tone at about -7 dBFS
+  // and normal speech 10-15 dB below that, which is quiet on a phone speaker in voice-chat mode. Playback
+  // gets +12 dB through a soft limiter (tanh), so loud stations round off instead of clipping hard. The
+  // APRS demodulator still gets the unmodified audio.
+  static const double _rxGain = 4.0;
+  static final Int16List _rxGainTable = _buildRxGainTable();
+
+  static Int16List _buildRxGainTable() {
+    const ceiling = 32000.0;
+    final t = Int16List(65536);
+    for (var i = 0; i < 65536; i++) {
+      final x = (i - 32768).toDouble();
+      final e = math.exp(2 * _rxGain * x / ceiling);
+      t[i] = (ceiling * (e - 1) / (e + 1)).round(); // ceiling * tanh(gain * x / ceiling)
+    }
+    return t;
+  }
 
   // === DIAGNOSTIC COUNTERS ===
   int _framesReceived = 0;
@@ -349,7 +368,6 @@ class AudioService {
 
       // Emit to stream for UI (no console logging for performance)
       _statsController.add(stats);
-      if (_kDebugLogging) print('[AudioService] TEMP stats rx=$_framesReceived dec=$_framesDecoded fed=$_framesFed under=$_underrunCount err=$_decodeErrors q=${_audioQueue.length} playing=$_isPlaying');
 
       _lastStatsTime = now;
       // Reset min/max for next period
@@ -363,7 +381,6 @@ class AudioService {
   /// Queue Opus audio data for playback (decode and buffer)
   void playOpusAudio(Uint8List opusData) {
     _framesReceived++;
-    if (_kDebugLogging && _framesReceived % 250 == 1) print('[AudioService] TEMP rx frame #$_framesReceived len=${opusData.length} init=$_isInitialized dec=$_framesDecoded err=$_decodeErrors q=${_audioQueue.length} playing=$_isPlaying starting=$_isStartingPlayback');
 
     // Track frame arrival timing
     final now = DateTime.now();
@@ -388,10 +405,12 @@ class AudioService {
         _decodedPcmController.add(pcm);
       }
 
-      // Convert Int16List to Uint8List (little-endian bytes)
-      final bytes = Uint8List.fromList(
-        pcm.buffer.asUint8List(pcm.offsetInBytes, pcm.lengthInBytes)
-      );
+      // Apply the playback gain (on a copy) and convert to little-endian bytes
+      final out = Int16List(pcm.length);
+      for (var i = 0; i < pcm.length; i++) {
+        out[i] = _rxGainTable[pcm[i] + 32768];
+      }
+      final bytes = out.buffer.asUint8List();
 
       // Add to queue, bounding the backlog (latency)
       _audioQueue.add(bytes);

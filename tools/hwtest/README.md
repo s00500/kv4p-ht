@@ -11,7 +11,7 @@ APRS test frames use the source call `OE1LBS-7`/`-9`. Change `F`/`--freq` and th
 
 ```bash
 uv venv -p 3.13 .scratchpad/venv
-VIRTUAL_ENV=.scratchpad/venv uv pip install numpy scipy bleak opuslib pyserial soundfile matplotlib
+VIRTUAL_ENV=.scratchpad/venv uv pip install numpy scipy bleak opuslib pyserial soundfile matplotlib pesq pystoi
 brew install hackrf opus direwolf   # direwolf provides `atest`
 ```
 
@@ -53,6 +53,7 @@ Results on firmware 18 (both transports):
 | `tx_noise.py` | Residual hum/noise on air while sending silence |
 | `aprs_tx_test.py` | Radio APRS TX decoded by direwolf |
 | `aprs_rx_test.py` | APRS from the HackRF through the radio's RX chain, decoded by direwolf |
+| `audio_quality.py` | Real speech both ways (TTS or `--file`), scored vs the original: PESQ nb/wb, STOI, pause noise, response; WAVs to `.scratchpad/audio_quality/` |
 | `adc_sweep.py`, `opus_sweep.py` | Debug-build only: ADC rate/APLL and Opus bitrate/complexity sweeps |
 
 Debug firmware builds (not `esp32dev-release`) accept extra commands used by these tools: `0x70`
