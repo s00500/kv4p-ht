@@ -27,7 +27,7 @@ enum TransportType {
 };
 
 /**
- * Abstract transport interface for communication with host (Android app).
+ * Abstract transport interface for communication with host (Android app over USB, iOS app over BLE).
  * Allows switching between USB serial and BLE without changing protocol code.
  */
 class Transport {
@@ -43,33 +43,34 @@ public:
   // Write data to host
   virtual size_t write(const uint8_t *data, size_t len) = 0;
 
-  // Write a single byte
-  virtual size_t write(uint8_t byte) {
-    return write(&byte, 1);
-  }
-
   // Number of bytes available to read
   virtual int available() = 0;
 
   // Read a single byte (-1 if none available)
   virtual int read() = 0;
 
-  // Check if transport is connected to host
+  // Check if transport is able to deliver data to a host
   virtual bool isConnected() = 0;
 
   // Get transport type
   virtual TransportType getType() = 0;
-
-  // Get maximum packet size for this transport (MTU)
-  // USB: effectively unlimited, BLE: negotiated MTU - 3
-  virtual size_t getMaxPacketSize() {
-    return 2048;  // Default to PROTO_MTU
-  }
 };
 
 // Global pointer to active transport (set in main firmware)
 extern Transport *activeTransport;
 
-// Forward declarations for transport implementations
-class USBTransport;
-class BLETransport;
+// True while a USB host is talking the binary protocol on Serial. Human-readable Serial output is
+// suppressed then, so it does not interleave with protocol frames.
+extern bool usbHostActive;
+
+// Human-readable diagnostics on the USB serial port (only when no USB host uses the binary protocol).
+#ifndef RELEASE
+#define DBG(...)                                \
+  do {                                          \
+    if (!usbHostActive) Serial.printf(__VA_ARGS__); \
+  } while (0)
+#else
+#define DBG(...) \
+  do {           \
+  } while (0)
+#endif

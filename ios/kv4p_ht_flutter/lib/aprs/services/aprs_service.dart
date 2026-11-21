@@ -1,15 +1,14 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:kv4p_ht/audio/audio_service.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:kv4p_ht/protocol/radio_service.dart';
 import '../afsk/afsk_multi_demodulator.dart';
-import '../afsk/afsk_modulator.dart';
-import '../ax25/ax25_decoder.dart';
 import '../ax25/ax25_packet.dart';
 import '../parser/aprs_packet.dart';
 import '../parser/aprs_parser.dart';
+import '../parser/callsign.dart';
+import '../parser/message_packet.dart';
 import '../parser/position.dart';
 
 /// APRS Service - Main coordinator for APRS TX/RX
@@ -32,9 +31,14 @@ class AprsService {
   DualAfskDemodulator? _demodulator;
   StreamSubscription<Int16List>? _pcmSubscription;
 
-  // TX state
+  // TX state. Transmissions are queued and sent one after another, so an
+  // auto-ack or a message retry never collides with a beacon in progress.
   bool _isTransmitting = false;
-  final AfskModulator _modulator = AfskModulator();
+  Future<void> _txQueue = Future.value();
+
+  // Recent packets, kept so a UI that is opened later can show them
+  static const int maxRecentPackets = 100;
+  final List<AprsPacket> _recentPackets = [];
 
   // Packet streams
   final _packetController = StreamController<AprsPacket>.broadcast();
@@ -56,13 +60,13 @@ class AprsService {
 
   /// Set my callsign for TX
   void setCallsign(String callsign, {int ssid = 0}) {
-    _myCallsign = callsign.toUpperCase();
+    _myCallsign = callsign.trim().toUpperCase();
     _mySsid = ssid;
   }
 
   /// Set digipeater path (e.g., ['WIDE1-1', 'WIDE2-1'])
   void setDigipeaters(List<String> digis) {
-    _digipeaters = digis;
+    _digipeaters = List.of(digis);
   }
 
   /// Set my position for beacons
@@ -99,19 +103,31 @@ class AprsService {
 
   String? get myCallsign => _myCallsign;
   int get mySsid => _mySsid;
+
+  /// My full callsign as used on air, e.g. "N0CALL-7" (or "N0CALL" for SSID 0)
+  String? get myFullCallsign {
+    final call = _myCallsign;
+    if (call == null || call.isEmpty) return null;
+    return _mySsid == 0 ? call : '$call-$_mySsid';
+  }
+
   Position? get myPosition => _myPosition;
+  List<String> get digipeaters => List.unmodifiable(_digipeaters);
   bool get isTransmitting => _isTransmitting;
   bool get isReceiving => _pcmSubscription != null;
   int get packetsReceived => _packetsReceived;
   int get packetsDecoded => _packetsDecoded;
   int get packetErrors => _packetErrors;
 
+  /// Most recently decoded packets, oldest first
+  List<AprsPacket> get recentPackets => List.unmodifiable(_recentPackets);
+
   // ============ Streams ============
 
   /// Stream of received and parsed APRS packets
   Stream<AprsPacket> get packetStream => _packetController.stream;
 
-  /// Stream of raw AX.25 packets (for debugging)
+  /// Stream of raw AX.25 frames (without FCS, CRC already verified)
   Stream<Uint8List> get rawPacketStream => _rawPacketController.stream;
 
   /// Stream of TX state changes
@@ -125,7 +141,7 @@ class AprsService {
 
     // Create demodulator with packet handler
     _demodulator = DualAfskDemodulator(
-      onPacket: _onPacketReceived,
+      onPacket: handleFrame,
     );
 
     // Subscribe to decoded PCM stream
@@ -134,11 +150,11 @@ class AprsService {
         _demodulator?.addSamplesInt16(samples);
       },
       onError: (error) {
-        print('[AprsService] PCM stream error: $error');
+        debugPrint('[AprsService] PCM stream error: $error');
       },
     );
 
-    print('[AprsService] Started receiving');
+    debugPrint('[AprsService] Started receiving');
   }
 
   /// Stop receiving APRS packets
@@ -146,41 +162,32 @@ class AprsService {
     _pcmSubscription?.cancel();
     _pcmSubscription = null;
     _demodulator?.reset();
-    print('[AprsService] Stopped receiving');
+    debugPrint('[AprsService] Stopped receiving');
   }
 
-  /// Handle received AX.25 packet from demodulator
-  void _onPacketReceived(Uint8List rawPacket) {
+  /// Handle a received AX.25 frame from the demodulator.
+  ///
+  /// The demodulator has already verified the CRC and strips the 2 FCS
+  /// bytes, so [frame] is address + control + PID + info field.
+  @visibleForTesting
+  void handleFrame(Uint8List frame) {
     _packetsReceived++;
-    _rawPacketController.add(rawPacket);
+    _rawPacketController.add(frame);
 
-    // Validate CRC and decode
-    if (!Ax25Decoder.validateCrc(rawPacket)) {
-      _packetErrors++;
-      return;
-    }
-
-    // Strip CRC for parsing
-    final frameBytes = rawPacket.sublist(0, rawPacket.length - 2);
-
-    // Parse AX.25 frame
-    final ax25Packet = Ax25Packet.fromBytes(frameBytes);
-    if (ax25Packet == null) {
-      _packetErrors++;
-      return;
-    }
-
-    // Parse APRS content
-    final aprsPacket = AprsParser.parseAx25(frameBytes);
+    final aprsPacket = AprsParser.parseAx25(frame);
     if (aprsPacket == null) {
       _packetErrors++;
       return;
     }
 
     _packetsDecoded++;
+    _recentPackets.add(aprsPacket);
+    if (_recentPackets.length > maxRecentPackets) {
+      _recentPackets.removeAt(0);
+    }
     _packetController.add(aprsPacket);
 
-    print('[AprsService] Decoded: ${aprsPacket.source} > ${aprsPacket.destination}');
+    debugPrint('[AprsService] Decoded: ${aprsPacket.toTnc2()}');
   }
 
   // ============ TX Control ============
@@ -194,7 +201,7 @@ class AprsService {
     final packet = AprsPacketBuilder()
         .source(_myCallsign!, ssid: _mySsid)
         .destination(_destination)
-        .widePath()
+        .path(_digipeaters)
         .position(_myPosition!)
         .withComment(_comment)
         .buildPositionBeacon();
@@ -203,48 +210,66 @@ class AprsService {
   }
 
   /// Send an APRS message
-  Future<void> sendMessage(String targetCallsign, String messageBody, {String? messageNumber}) async {
-    if (_myCallsign == null) {
-      throw StateError('Callsign must be set before transmitting');
-    }
-
-    final packet = AprsPacketBuilder()
-        .source(_myCallsign!, ssid: _mySsid)
-        .destination(_destination)
-        .widePath()
-        .message(targetCallsign, messageBody, msgNumber: messageNumber)
-        .buildMessage();
-
-    await _transmitPacket(packet);
+  ///
+  /// Without [messageNumber] no ack is requested. For acked messages with
+  /// retries use AprsMessageService.
+  Future<void> sendMessage(String targetCallsign, String messageBody,
+      {String? messageNumber, String? replyAck}) async {
+    await sendMessagePacket(MessagePacket.create(
+      targetCallsign: targetCallsign,
+      messageBody: messageBody,
+      messageNumber: messageNumber,
+      replyAck: replyAck,
+    ));
   }
 
-  /// Send a message acknowledgment
+  /// Send a message acknowledgment.
+  ///
+  /// [messageNumber] is the received message id, echoed verbatim.
   Future<void> sendAck(String targetCallsign, String messageNumber) async {
+    await sendMessagePacket(MessagePacket.ack(
+      targetCallsign: targetCallsign,
+      messageNumber: messageNumber,
+    ));
+  }
+
+  /// Send a message, ack or rej packet
+  Future<void> sendMessagePacket(MessagePacket message) async {
     if (_myCallsign == null) {
       throw StateError('Callsign must be set before transmitting');
     }
 
-    final packet = AprsPacketBuilder()
-        .source(_myCallsign!, ssid: _mySsid)
-        .destination(_destination)
-        .widePath()
-        .message(targetCallsign, 'ack$messageNumber')
-        .buildMessage();
+    final packet = AprsPacket(
+      source: Callsign.withSsid(_myCallsign!, _mySsid),
+      destination: Callsign(_destination),
+      digipeaters: _digipeaters.map((d) => Digipeater(d)).toList(),
+      dti: ':',
+      payload: Uint8List.fromList(message.toBytes()),
+      type: AprsType.message,
+      message: message,
+    );
 
     await _transmitPacket(packet);
   }
 
-  /// Transmit an APRS packet using ESP32's native AFSK generation
-  /// This bypasses Opus encoding which corrupts AFSK signals
-  Future<void> _transmitPacket(AprsPacket packet) async {
-    if (_isTransmitting) {
-      throw StateError('Already transmitting');
-    }
+  /// Queue an APRS packet for transmission using the ESP32's native AFSK
+  /// generation (Opus would corrupt AFSK). Completes when the transmission
+  /// is expected to be finished.
+  Future<void> _transmitPacket(AprsPacket packet) {
+    final result = _txQueue.then((_) => _doTransmit(packet));
+    // Keep the queue alive even if this transmission fails
+    _txQueue = result.catchError((Object _) {});
+    return result;
+  }
 
+  Future<void> _doTransmit(AprsPacket packet) async {
     _isTransmitting = true;
     _txStateController.add(true);
 
     try {
+      // Don't key up on top of a packet we are currently receiving
+      await _waitForClearChannel();
+
       // Build AX.25 packet with CRC
       final ax25Packet = Ax25Packet(
         destination: packet.destination.toString(),
@@ -255,112 +280,48 @@ class AprsService {
 
       // Get frame bytes with CRC (ESP32 will generate AFSK)
       final frameWithCrc = ax25Packet.rawBytes;
-      print('[AprsService] Sending ${frameWithCrc.length} byte AX.25 frame to ESP32 for AFSK TX');
+      debugPrint('[AprsService] TX ${packet.toTnc2()} '
+          '(${frameWithCrc.length} byte AX.25 frame)');
 
-      // Send directly to ESP32 - it handles PTT, AFSK generation, and everything
-      await _radioService.sendAprsPacket(frameWithCrc);
-
-      // Wait for transmission to complete (estimate based on frame size)
-      // ~50 preamble flags + frame + 3 postamble flags, at 1200 baud
-      // Plus PTT stabilization time
-      final estimatedBits = (50 + frameWithCrc.length + 3) * 8;
-      final estimatedMs = (estimatedBits / 1200 * 1000).round() + 200; // 200ms for PTT
-      print('[AprsService] Waiting ${estimatedMs}ms for TX to complete...');
-      await Future.delayed(Duration(milliseconds: estimatedMs));
-
-      print('[AprsService] TX complete: ${packet.source} > ${packet.destination}');
+      // Send directly to ESP32 - it handles PTT, AFSK generation, and everything.
+      // Completes when the firmware reports the transmission finished, so the
+      // next queued frame isn't sent while it is still keyed up.
+      final sent = await _radioService.sendAprsPacket(frameWithCrc,
+          timeout: estimateTxDuration(frameWithCrc.length) + const Duration(seconds: 2));
+      if (!sent) {
+        throw StateError('Radio did not transmit the APRS packet');
+      }
     } finally {
       _isTransmitting = false;
       _txStateController.add(false);
     }
   }
 
-  /// Send silent Opus frames for specified duration
-  /// This keeps the audio pipeline active during transmission
-  Future<void> _sendSilentFrames(int durationMs) async {
-    const samplesPerChunk = 320;  // 20ms at 16kHz (matching ESP32)
-    final silentChunk = Int16List(samplesPerChunk);  // All zeros = silence
-    final numFrames = durationMs ~/ 20;  // 20ms per frame
-
-    for (int i = 0; i < numFrames; i++) {
-      final opusData = _audioService.encodeAprsPcm(silentChunk);
-      if (opusData != null) {
-        await _radioService.sendTxAudio(opusData);
-      }
-      // Small delay to pace transmission
-      await Future.delayed(const Duration(milliseconds: 20));
+  Future<void> _waitForClearChannel() async {
+    const maxWait = Duration(seconds: 5);
+    final start = DateTime.now();
+    while ((_demodulator?.dcd ?? false) &&
+        DateTime.now().difference(start) < maxWait) {
+      await Future.delayed(const Duration(milliseconds: 100));
     }
   }
 
-  /// Save debug audio to file for analysis
-  Future<void> _saveDebugAudio(Float32List samples, String name) async {
-    try {
-      final dir = await getApplicationDocumentsDirectory();
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final path = '${dir.path}/aprs_debug_${name}_$timestamp.wav';
-
-      // Write WAV file
-      final file = File(path);
-      final sink = file.openWrite();
-
-      final numSamples = samples.length;
-      const sampleRate = 16000;
-      final dataSize = numSamples * 2;
-      final fileSize = 36 + dataSize;
-
-      // WAV header
-      sink.add([0x52, 0x49, 0x46, 0x46]); // RIFF
-      sink.add(_int32le(fileSize));
-      sink.add([0x57, 0x41, 0x56, 0x45]); // WAVE
-      sink.add([0x66, 0x6D, 0x74, 0x20]); // fmt
-      sink.add(_int32le(16)); // chunk size
-      sink.add(_int16le(1));  // PCM format
-      sink.add(_int16le(1));  // mono
-      sink.add(_int32le(sampleRate));
-      sink.add(_int32le(sampleRate * 2)); // byte rate
-      sink.add(_int16le(2));  // block align
-      sink.add(_int16le(16)); // bits per sample
-      sink.add([0x64, 0x61, 0x74, 0x61]); // data
-      sink.add(_int32le(dataSize));
-
-      // Audio data
-      final bytes = ByteData(dataSize);
-      for (int i = 0; i < numSamples; i++) {
-        final sample = (samples[i] * 32767).round().clamp(-32768, 32767);
-        bytes.setInt16(i * 2, sample, Endian.little);
-      }
-      sink.add(bytes.buffer.asUint8List());
-
-      await sink.close();
-      print('[AprsService] DEBUG: Saved audio to $path');
-    } catch (e) {
-      print('[AprsService] DEBUG: Failed to save audio: $e');
-    }
-  }
-
-  List<int> _int16le(int value) => [value & 0xFF, (value >> 8) & 0xFF];
-  List<int> _int32le(int value) => [
-    value & 0xFF, (value >> 8) & 0xFF,
-    (value >> 16) & 0xFF, (value >> 24) & 0xFF
-  ];
-
-  /// Resample audio from 48kHz to 16kHz (ratio 3:1)
-  /// Uses simple averaging for anti-aliasing
-  Float32List _resample48kTo16k(Float32List input) {
-    final outputLength = input.length ~/ 3;
-    final output = Float32List(outputLength);
-
-    for (int i = 0; i < outputLength; i++) {
-      final srcIndex = i * 3;
-      // Average 3 samples for simple low-pass anti-aliasing
-      if (srcIndex + 2 < input.length) {
-        output[i] = (input[srcIndex] + input[srcIndex + 1] + input[srcIndex + 2]) / 3.0;
-      } else if (srcIndex < input.length) {
-        output[i] = input[srcIndex];
-      }
-    }
-
-    return output;
+  /// Estimated air time for a frame, matching the firmware's TX sequence
+  /// (kv4p_ht_esp32_wroom_32.ino transmitAprs / afsk_modulator.h, firmware 18):
+  /// ~50 ms to switch to TX + 1250 ms of flags (AFSK_TXDELAY_MS; the SA818
+  /// passes no audio for most of that) + frame (+ bit stuffing) + 6 tail flags
+  /// + 120 ms tail before unkeying (TX_TAIL_MS). Used as the timeout while
+  /// waiting for the firmware's APRS_TX_DONE.
+  @visibleForTesting
+  static Duration estimateTxDuration(int frameLengthWithCrc) {
+    const preambleFlags = 150; // 1250 ms at 1200 baud
+    const postambleFlags = 6;
+    const fixedOverheadMs = 50 + 120;
+    // Worst case bit stuffing adds one bit per 5 data bits; ~3% is typical
+    final bits = (preambleFlags + postambleFlags) * 8 +
+        (frameLengthWithCrc * 8 * 1.05).ceil();
+    final airMs = (bits * 1000 / 1200).ceil();
+    return Duration(milliseconds: fixedOverheadMs + airMs + 200);
   }
 
   // ============ Statistics ============

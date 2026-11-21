@@ -166,6 +166,13 @@ class MessageListItem extends StatelessWidget {
   final bool isAcked;
   final VoidCallback? onReply;
 
+  /// Delivery state shown under the message (e.g. "waiting for ack")
+  final String? statusText;
+  final Color? statusColor;
+
+  /// Shown for outgoing messages that failed or were rejected
+  final VoidCallback? onResend;
+
   const MessageListItem({
     super.key,
     required this.from,
@@ -175,13 +182,16 @@ class MessageListItem extends StatelessWidget {
     required this.isOutgoing,
     this.isAcked = false,
     this.onReply,
+    this.statusText,
+    this.statusColor,
+    this.onResend,
   });
 
   @override
   Widget build(BuildContext context) {
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      color: isOutgoing ? Colors.blue.withOpacity(0.05) : null,
+      color: isOutgoing ? Colors.blue.withValues(alpha: 0.05) : null,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -207,7 +217,7 @@ class MessageListItem extends StatelessWidget {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
-                      color: Colors.green.withOpacity(0.1),
+                      color: Colors.green.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: const Row(
@@ -244,6 +254,34 @@ class MessageListItem extends StatelessWidget {
               message,
               style: const TextStyle(fontSize: 14),
             ),
+
+            // Delivery state for outgoing messages
+            if (statusText != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  statusText!,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: statusColor ?? Colors.grey[600],
+                  ),
+                ),
+              ),
+
+            if (onResend != null)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: onResend,
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: const Text('Resend'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+              ),
 
             // Reply button for incoming messages
             if (!isOutgoing && onReply != null)
@@ -322,7 +360,7 @@ class _QuickReplyBarState extends State<QuickReplyBar> {
         color: Theme.of(context).scaffoldBackgroundColor,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.1),
+            color: Colors.black.withValues(alpha: 0.1),
             blurRadius: 4,
             offset: const Offset(0, -2),
           ),

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kv4p_ht/aprs/aprs.dart';
 import 'package:kv4p_ht/providers/providers.dart';
+import 'aprs_providers.dart';
 import 'widgets/packet_list.dart';
 import 'widgets/beacon_controls.dart';
 import 'widgets/message_composer.dart';
@@ -25,10 +26,16 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
   late TabController _tabController;
   AprsService? _aprsService;
   BeaconService? _beaconService;
+  AprsMessageService? _messageService;
 
   // Received packets
   final List<AprsPacket> _packets = [];
   StreamSubscription<AprsPacket>? _packetSubscription;
+
+  // Messages
+  List<AprsMessage> _messages = [];
+  StreamSubscription<List<AprsMessage>>? _messagesSubscription;
+  StreamSubscription<AprsMessage>? _incomingSubscription;
 
   // Settings
   String _myCallsign = '';
@@ -49,7 +56,7 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 4, vsync: this);
     _loadSettings();
   }
 
@@ -61,7 +68,12 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
     final lat = await db.getSetting('aprs_lat');
     final lon = await db.getSetting('aprs_lon');
     final comment = await db.getSetting('aprs_comment');
+    final msgSequence = await db.getSetting(aprsMessageSequenceSetting);
 
+    if (!mounted) return;
+    ref
+        .read(aprsMessageServiceProvider)
+        .restoreSequence(int.tryParse(msgSequence ?? '') ?? 0);
     setState(() {
       _myCallsign = callsign ?? '';
       _mySsid = int.tryParse(ssid ?? '7') ?? 7;
@@ -77,13 +89,11 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
   }
 
   void _initServices() {
-    final audioService = ref.read(audioServiceProvider);
-    final radioService = ref.read(radioServiceProvider);
-
-    _aprsService = AprsService(
-      audioService: audioService,
-      radioService: radioService,
-    );
+    // The services are app-wide (see aprs_providers.dart) so that RX,
+    // auto-acks, retries and beacons continue when this screen is closed.
+    _aprsService = ref.read(aprsServiceProvider);
+    _messageService = ref.read(aprsMessageServiceProvider);
+    _beaconService = ref.read(aprsBeaconServiceProvider);
 
     _aprsService!.setCallsign(_myCallsign, ssid: _mySsid);
     if (_myLat != 0 && _myLon != 0) {
@@ -91,7 +101,33 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
     }
     _aprsService!.setComment(_myComment);
 
-    _beaconService = BeaconService(_aprsService!);
+    // Restore state from the running services
+    setState(() {
+      _packets
+        ..clear()
+        ..addAll(_aprsService!.recentPackets);
+      _messages = _messageService!.messages;
+      _isTransmitting = _aprsService!.isTransmitting;
+      _beaconEnabled = _beaconService!.isRunning;
+      _beaconMode = _beaconService!.mode;
+      _beaconInterval = _beaconService!.fixedInterval;
+    });
+
+    _messagesSubscription = _messageService!.messagesStream.listen((messages) {
+      setState(() => _messages = messages);
+    });
+    _incomingSubscription = _messageService!.incomingStream.listen((message) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Message from ${message.peer}: ${message.text}'),
+          action: SnackBarAction(
+            label: 'View',
+            onPressed: () => _tabController.animateTo(1),
+          ),
+        ),
+      );
+    });
 
     // Subscribe to packets
     _packetSubscription = _aprsService!.packetStream.listen((packet) {
@@ -183,11 +219,11 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
   }
 
   Future<void> _sendMessage(String target, String message) async {
-    if (_aprsService == null) {
+    if (_messageService == null) {
       throw StateError('APRS not configured');
     }
 
-    await _aprsService!.sendMessage(target, message);
+    await _messageService!.send(target, message);
   }
 
   void _showPacketDetail(AprsPacket packet) {
@@ -240,8 +276,9 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
     _tabController.dispose();
     _packetSubscription?.cancel();
     _txSubscription?.cancel();
-    _beaconService?.dispose();
-    _aprsService?.dispose();
+    _messagesSubscription?.cancel();
+    _incomingSubscription?.cancel();
+    // Services are owned by the providers and keep running
     super.dispose();
   }
 
@@ -277,6 +314,7 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
           controller: _tabController,
           tabs: const [
             Tab(icon: Icon(Icons.list), text: 'Packets'),
+            Tab(icon: Icon(Icons.forum), text: 'Messages'),
             Tab(icon: Icon(Icons.cell_tower), text: 'Beacon'),
             Tab(icon: Icon(Icons.settings), text: 'Settings'),
           ],
@@ -287,6 +325,9 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
         children: [
           // Packets tab
           _buildPacketsTab(),
+
+          // Messages tab
+          _buildMessagesTab(),
 
           // Beacon tab
           _buildBeaconTab(),
@@ -308,7 +349,7 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
         // Status bar
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          color: _isTransmitting ? Colors.red.withOpacity(0.1) : Colors.green.withOpacity(0.1),
+          color: _isTransmitting ? Colors.red.withValues(alpha: 0.1) : Colors.green.withValues(alpha: 0.1),
           child: Row(
             children: [
               Icon(
@@ -329,7 +370,7 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
                 isEnabled: _beaconEnabled,
                 isTransmitting: _isTransmitting,
                 lastBeaconTime: _beaconService?.lastBeaconTime,
-                onTap: () => _tabController.animateTo(1),
+                onTap: () => _tabController.animateTo(2),
               ),
             ],
           ),
@@ -344,6 +385,76 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
         ),
       ],
     );
+  }
+
+  Widget _buildMessagesTab() {
+    if (_myCallsign.isEmpty) {
+      return _buildSetupPrompt();
+    }
+
+    if (_messages.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Text(
+            'No messages yet.\n'
+            'Messages to ${_aprsService?.myFullCallsign ?? _myCallsign} '
+            'or $_myCallsign appear here.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.grey[600]),
+          ),
+        ),
+      );
+    }
+
+    final me = _aprsService?.myFullCallsign ?? _myCallsign;
+    return ListView.builder(
+      itemCount: _messages.length,
+      itemBuilder: (context, index) {
+        // Newest first
+        final message = _messages[_messages.length - 1 - index];
+        final (statusText, statusColor) = _messageStatus(message);
+        return MessageListItem(
+          from: message.isOutgoing ? me : message.peer,
+          to: message.isOutgoing ? message.peer : message.addressee,
+          message: message.text,
+          time: message.timestamp,
+          isOutgoing: message.isOutgoing,
+          isAcked: message.status == AprsMessageStatus.acked,
+          statusText: statusText,
+          statusColor: statusColor,
+          onReply: message.isOutgoing
+              ? null
+              : () => _showMessageComposer(target: message.peer),
+          onResend: message.isOutgoing &&
+                  (message.status == AprsMessageStatus.failed ||
+                      message.status == AprsMessageStatus.rejected)
+              ? () => _messageService?.resend(message)
+              : null,
+        );
+      },
+    );
+  }
+
+  (String?, Color?) _messageStatus(AprsMessage message) {
+    switch (message.status) {
+      case AprsMessageStatus.pending:
+        return (
+          message.transmitCount == 0
+              ? 'Sending'
+              : 'Sent ${message.transmitCount}x, waiting for ack',
+          Colors.orange
+        );
+      case AprsMessageStatus.failed:
+        return (message.lastError ?? 'No ack', Colors.red);
+      case AprsMessageStatus.rejected:
+        return ('Rejected', Colors.red);
+      case AprsMessageStatus.sent:
+        return ('Sent (no ack requested)', Colors.grey);
+      case AprsMessageStatus.acked:
+      case AprsMessageStatus.received:
+        return (null, null);
+    }
   }
 
   Widget _buildBeaconTab() {
@@ -682,7 +793,7 @@ class _AprsScreenState extends ConsumerState<AprsScreen>
             ),
             const SizedBox(height: 24),
             ElevatedButton.icon(
-              onPressed: () => _tabController.animateTo(2),
+              onPressed: () => _tabController.animateTo(3),
               icon: const Icon(Icons.settings),
               label: const Text('Go to Settings'),
             ),

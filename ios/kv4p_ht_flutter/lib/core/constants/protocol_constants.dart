@@ -53,7 +53,8 @@ enum ReceiveCommand {
   hello(0x06),
   rxAudio(0x07),
   version(0x08),
-  windowUpdate(0x09);
+  windowUpdate(0x09),
+  aprsTxDone(0x0A); // firmware 18+: COMMAND_HOST_APRS transmission finished (param: 1 = sent, 0 = rejected)
 
   final int value;
   const ReceiveCommand(this.value);

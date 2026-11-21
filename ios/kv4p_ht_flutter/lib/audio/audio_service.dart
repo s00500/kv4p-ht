@@ -11,7 +11,7 @@ import 'package:record/record.dart';
 import 'package:kv4p_ht/core/constants/audio_constants.dart';
 
 /// Set to true to enable verbose logging for debugging
-const bool _kDebugLogging = false;
+const bool _kDebugLogging = true; // TEMP: RX playback diagnosis
 
 /// Audio statistics for debug display
 class AudioStats {
@@ -58,9 +58,20 @@ class AudioService {
   bool _isFeeding = false;
   bool _isStartingPlayback = false;  // Guard against concurrent startPlayback calls
 
-  // Pre-buffer threshold: accumulate this many frames before starting playback
-  // Minimal for real-time audio (1 frame = 20ms) - trade smoothness for latency
-  static const int _preBufferFrames = 1;
+  // Pre-buffer threshold: accumulate this many frames before starting playback.
+  // BLE delivers the radio's steady 50 frames/s in bursts (gaps of 60-120 ms were measured), so a
+  // single frame of headroom underran constantly. 4 frames = 80 ms.
+  static const int _preBufferFrames = 4;
+
+  // If the backlog grows beyond this (a long BLE stall followed by a burst, or slow clock drift between
+  // the radio and the phone), drop the oldest audio so latency does not keep growing.
+  static const int _maxQueuedFrames = 20; // 400 ms
+  static const int _queueTrimTarget = 5;
+
+  // Microphone level into the encoder. iOS voiceChat mode applies AGC and delivers speech peaks near
+  // full scale, but the radio's mic input clips above about -23 dBFS: the firmware limits peaks to that
+  // (since firmware 18), and this keeps typical speech close to the limit instead of 20 dB above it.
+  static const double _txGain = 0.25;
 
   // === DIAGNOSTIC COUNTERS ===
   int _framesReceived = 0;
@@ -177,8 +188,11 @@ class AudioService {
               _pcmBuffer.add(allBytes.sublist(bytesPerFrame));
             }
 
-            // Convert to Int16List and encode
+            // Convert to Int16List, apply TX gain and encode
             final pcm = Int16List.view(frameBytes.buffer);
+            for (var i = 0; i < pcm.length; i++) {
+              pcm[i] = (pcm[i] * _txGain).round();
+            }
             final opus = _codec!.encode(pcm);
             _onOpusFrame?.call(opus);
           }
@@ -335,6 +349,7 @@ class AudioService {
 
       // Emit to stream for UI (no console logging for performance)
       _statsController.add(stats);
+      if (_kDebugLogging) print('[AudioService] TEMP stats rx=$_framesReceived dec=$_framesDecoded fed=$_framesFed under=$_underrunCount err=$_decodeErrors q=${_audioQueue.length} playing=$_isPlaying');
 
       _lastStatsTime = now;
       // Reset min/max for next period
@@ -348,6 +363,7 @@ class AudioService {
   /// Queue Opus audio data for playback (decode and buffer)
   void playOpusAudio(Uint8List opusData) {
     _framesReceived++;
+    if (_kDebugLogging && _framesReceived % 250 == 1) print('[AudioService] TEMP rx frame #$_framesReceived len=${opusData.length} init=$_isInitialized dec=$_framesDecoded err=$_decodeErrors q=${_audioQueue.length} playing=$_isPlaying starting=$_isStartingPlayback');
 
     // Track frame arrival timing
     final now = DateTime.now();
@@ -377,8 +393,13 @@ class AudioService {
         pcm.buffer.asUint8List(pcm.offsetInBytes, pcm.lengthInBytes)
       );
 
-      // Add to queue
+      // Add to queue, bounding the backlog (latency)
       _audioQueue.add(bytes);
+      if (_audioQueue.length > _maxQueuedFrames) {
+        while (_audioQueue.length > _queueTrimTarget) {
+          _audioQueue.removeFirst();
+        }
+      }
 
       // Auto-start playback after pre-buffering
       if (!_isPlaying && !_isStartingPlayback && _audioQueue.length >= _preBufferFrames) {

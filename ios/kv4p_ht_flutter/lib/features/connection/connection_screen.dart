@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:kv4p_ht/protocol/radio_setup.dart';
 import 'package:kv4p_ht/ble/ble_scanner.dart';
 import 'package:kv4p_ht/data/models/radio_state.dart';
 import 'package:kv4p_ht/providers/providers.dart';
@@ -57,11 +58,9 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen> {
         if (status == BleConnectionStatus.connected) {
           // Initialize radio
           final radioService = ref.read(radioServiceProvider);
-          final version = await radioService.initialize(isHighPower: true);
+          final version = await initializeRadio(ref.read(databaseProvider), radioService);
 
           if (version != null) {
-            // Enable S-meter
-            await radioService.enableSMeter(true);
             widget.onConnected();
           } else {
             // Failed to initialize

@@ -20,17 +20,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <Arduino.h>
 #include <opus.h>
 #include "globals.h"
+#include "transport.h"
 
-// Opus codec configuration (matching espwalkie proven settings)
-#define OPUS_FRAME_SIZE         320     // 20ms at 16kHz
-#define OPUS_MAX_PACKET_SIZE    128
-#define OPUS_BITRATE            8000    // 8 kbps
+// Opus codec configuration
+#define OPUS_FRAME_SIZE         320     // RX frames we encode: 20 ms at 16 kHz
+#define OPUS_MAX_DECODE_SAMPLES 1920    // Largest frame a host may send: 120 ms at 16 kHz (Android sends 40 ms)
+#define OPUS_MAX_PACKET_SIZE    256
+// 24 kbps: AFSK (APRS) survives the round trip (tone error rate 0.03%; 16 kbps: 3%, 8 kbps: 32%) and a
+// tone keeps ~38 dB SINAD. ~60 bytes per 20 ms frame is still small for both USB and BLE.
+#define OPUS_BITRATE            24000
 #define OPUS_COMPLEXITY         3       // 0-10, lower = faster
-
-// Aligned buffer for PCM data (4-byte alignment required by Opus)
-static int16_t __attribute__((aligned(4))) pcmEncodeBuffer[OPUS_FRAME_SIZE];
-static int16_t __attribute__((aligned(4))) pcmDecodeBuffer[OPUS_FRAME_SIZE];
-static uint8_t __attribute__((aligned(4))) opusEncodeBuffer[OPUS_MAX_PACKET_SIZE];
 
 // Opus encoder/decoder instances
 static OpusEncoder* opusEncoder = nullptr;
@@ -39,7 +38,7 @@ static OpusDecoder* opusDecoder = nullptr;
 // Initialize Opus encoder
 inline bool initOpusEncoder() {
     if (opusEncoder != nullptr) {
-        Serial.println("[OPUS] Encoder already initialized");
+        DBG("%s\n", "[OPUS] Encoder already initialized");
         return true;
     }
 
@@ -47,7 +46,7 @@ inline bool initOpusEncoder() {
     opusEncoder = opus_encoder_create(AUDIO_SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP, &error);
 
     if (error != OPUS_OK || opusEncoder == nullptr) {
-        Serial.printf("[OPUS] Failed to create encoder: %s\n", opus_strerror(error));
+        DBG("[OPUS] Failed to create encoder: %s\n", opus_strerror(error));
         return false;
     }
 
@@ -59,7 +58,7 @@ inline bool initOpusEncoder() {
     opus_encoder_ctl(opusEncoder, OPUS_SET_VBR(1));           // Enable variable bitrate
     opus_encoder_ctl(opusEncoder, OPUS_SET_INBAND_FEC(0));    // Disable FEC for low latency
 
-    Serial.printf("[OPUS] Encoder initialized: %d Hz, %d bps, complexity %d\n",
+    DBG("[OPUS] Encoder initialized: %d Hz, %d bps, complexity %d\n",
                   AUDIO_SAMPLE_RATE, OPUS_BITRATE, OPUS_COMPLEXITY);
     return true;
 }
@@ -69,14 +68,14 @@ inline void deinitOpusEncoder() {
     if (opusEncoder != nullptr) {
         opus_encoder_destroy(opusEncoder);
         opusEncoder = nullptr;
-        Serial.println("[OPUS] Encoder destroyed");
+        DBG("%s\n", "[OPUS] Encoder destroyed");
     }
 }
 
 // Initialize Opus decoder
 inline bool initOpusDecoder() {
     if (opusDecoder != nullptr) {
-        Serial.println("[OPUS] Decoder already initialized");
+        DBG("%s\n", "[OPUS] Decoder already initialized");
         return true;
     }
 
@@ -84,11 +83,11 @@ inline bool initOpusDecoder() {
     opusDecoder = opus_decoder_create(AUDIO_SAMPLE_RATE, 1, &error);
 
     if (error != OPUS_OK || opusDecoder == nullptr) {
-        Serial.printf("[OPUS] Failed to create decoder: %s\n", opus_strerror(error));
+        DBG("[OPUS] Failed to create decoder: %s\n", opus_strerror(error));
         return false;
     }
 
-    Serial.printf("[OPUS] Decoder initialized: %d Hz\n", AUDIO_SAMPLE_RATE);
+    DBG("[OPUS] Decoder initialized: %d Hz\n", AUDIO_SAMPLE_RATE);
     return true;
 }
 
@@ -97,7 +96,7 @@ inline void deinitOpusDecoder() {
     if (opusDecoder != nullptr) {
         opus_decoder_destroy(opusDecoder);
         opusDecoder = nullptr;
-        Serial.println("[OPUS] Decoder destroyed");
+        DBG("%s\n", "[OPUS] Decoder destroyed");
     }
 }
 
@@ -105,14 +104,14 @@ inline void deinitOpusDecoder() {
 // Returns encoded size, or -1 on error
 inline int encodeOpusFrame(const int16_t* pcmInput, int frameSize, uint8_t* opusOutput, int maxOutputSize) {
     if (opusEncoder == nullptr) {
-        Serial.println("[OPUS] Encoder not initialized");
+        DBG("%s\n", "[OPUS] Encoder not initialized");
         return -1;
     }
 
     int encodedBytes = opus_encode(opusEncoder, pcmInput, frameSize, opusOutput, maxOutputSize);
 
     if (encodedBytes < 0) {
-        Serial.printf("[OPUS] Encode error: %s\n", opus_strerror(encodedBytes));
+        DBG("[OPUS] Encode error: %s\n", opus_strerror(encodedBytes));
         return -1;
     }
 
@@ -123,7 +122,7 @@ inline int encodeOpusFrame(const int16_t* pcmInput, int frameSize, uint8_t* opus
 // Returns decoded sample count, or -1 on error
 inline int decodeOpusFrame(const uint8_t* opusInput, int inputSize, int16_t* pcmOutput, int maxSamples) {
     if (opusDecoder == nullptr) {
-        Serial.println("[OPUS] Decoder not initialized");
+        DBG("%s\n", "[OPUS] Decoder not initialized");
         return -1;
     }
 
@@ -137,7 +136,7 @@ inline int decodeOpusFrame(const uint8_t* opusInput, int inputSize, int16_t* pcm
     }
 
     if (decodedSamples < 0) {
-        Serial.printf("[OPUS] Decode error: %s\n", opus_strerror(decodedSamples));
+        DBG("[OPUS] Decode error: %s\n", opus_strerror(decodedSamples));
         return -1;
     }
 

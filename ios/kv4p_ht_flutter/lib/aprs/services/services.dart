@@ -1,5 +1,6 @@
 /// APRS services library
-library services;
+library;
 
 export 'aprs_service.dart';
 export 'beacon_service.dart';
+export 'message_service.dart';

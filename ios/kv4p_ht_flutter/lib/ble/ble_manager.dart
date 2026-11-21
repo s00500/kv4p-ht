@@ -161,28 +161,19 @@ class BleManager {
       return;
     }
 
-    // DEBUG: Log write size vs MTU for APRS debugging
-    if (data.length > 10) {
-      print('[BLE] Writing ${data.length} bytes (MTU=$_mtu)');
-    }
-
+    // A write without response must fit in one ATT packet (MTU - 3 bytes); iOS rejects larger ones.
+    // The ESP32 reassembles the byte stream, so frames can be split at any point.
+    final maxPayload = _mtu > 23 ? _mtu - 3 : 20;
     try {
-      // If data exceeds MTU-3 (ATT overhead), chunk it
-      final maxPayload = _mtu - 3;
-      if (data.length > maxPayload) {
-        print('[BLE] WARNING: Data ${data.length} exceeds MTU payload $maxPayload, chunking...');
-        // For now just send - flutter_reactive_ble should handle this
-        // But log warning to identify the issue
+      for (var off = 0; off < data.length; off += maxPayload) {
+        final end = off + maxPayload < data.length ? off + maxPayload : data.length;
+        await _ble.writeCharacteristicWithoutResponse(
+          _rxCharacteristic!,
+          value: off == 0 && end == data.length ? data : Uint8List.sublistView(data, off, end),
+        );
       }
-
-      // Use write without response for better throughput
-      await _ble.writeCharacteristicWithoutResponse(
-        _rxCharacteristic!,
-        value: data,
-      );
     } catch (e) {
-      print('[BLE] Write error: $e');
-      // Handle write errors
+      if (_kDebugLogging) print('[BLE] Write error: $e');
       rethrow;
     }
   }

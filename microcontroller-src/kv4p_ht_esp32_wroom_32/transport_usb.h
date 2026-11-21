@@ -19,85 +19,46 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "transport.h"
 
-// USB buffer size (matches existing code)
+// USB serial buffer size. Also advertised to the host as the flow control window.
 #define USB_BUFFER_SIZE 2048
 
 /**
- * USB Serial transport implementation.
- * Wraps the Arduino Serial interface for use with the transport abstraction.
+ * USB Serial transport (Android app). Serial is always open; whether a host is actually speaking the
+ * protocol is decided by the protocol layer (a valid frame arrived), not here.
  */
 class USBTransport : public Transport {
 public:
-  USBTransport() : _connected(false), _initialized(false), _lastDataTime(0) {}
-
   void begin() override {
-    if (_initialized) return;
-
+    // Buffer sizes must be set before Serial.begin(), otherwise they are silently ignored and the
+    // RX buffer stays at 256 bytes (too small for a full protocol frame).
+    Serial.end();
     Serial.setRxBufferSize(USB_BUFFER_SIZE);
     Serial.setTxBufferSize(USB_BUFFER_SIZE);
     Serial.begin(115200);
-    _initialized = true;
-    _connected = false;  // Start disconnected, wait for actual data
-    _lastDataTime = 0;
   }
 
   void end() override {
-    if (!_initialized) return;
     Serial.end();
-    _initialized = false;
-    _connected = false;
   }
 
   size_t write(const uint8_t *data, size_t len) override {
-    if (!_initialized) return 0;
     return Serial.write(data, len);
   }
 
   int available() override {
-    if (!_initialized) return 0;
-    int avail = Serial.available();
-    if (avail > 0) {
-      // Data available means USB host is connected
-      _connected = true;
-      _lastDataTime = millis();
-    }
-    return avail;
+    return Serial.available();
   }
 
   int read() override {
-    if (!_initialized) return -1;
-    int b = Serial.read();
-    if (b >= 0) {
-      _connected = true;
-      _lastDataTime = millis();
-    }
-    return b;
+    return Serial.read();
   }
 
+  // Serial can always carry data; a host may or may not be listening.
   bool isConnected() override {
-    if (!_initialized) return false;
-
-    // If we've received data recently (within 5 seconds), consider connected
-    // This allows USB to take priority when actively in use
-    if (_connected && _lastDataTime > 0) {
-      if (millis() - _lastDataTime > 5000) {
-        // No data for 5 seconds, consider disconnected to allow BLE
-        _connected = false;
-      }
-    }
-    return _connected;
+    return true;
   }
 
   TransportType getType() override {
     return TRANSPORT_USB;
   }
-
-  size_t getMaxPacketSize() override {
-    return USB_BUFFER_SIZE;  // USB has no real MTU limit at this level
-  }
-
-private:
-  bool _connected;
-  bool _initialized;
-  unsigned long _lastDataTime;
 };

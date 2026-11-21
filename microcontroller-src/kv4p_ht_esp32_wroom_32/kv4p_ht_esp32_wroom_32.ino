@@ -19,10 +19,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <Arduino.h>
 #include <DRA818.h>
 #include <esp_task_wdt.h>
+#include <functional>
 #include "globals.h"
+#include "transport.h"
 #include "debug.h"
 #include "led.h"
-#include "transport.h"
 #include "transport_usb.h"
 #include "transport_ble.h"
 #include "protocol.h"
@@ -34,21 +35,21 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "utils.h"
 #include "board.h"
 
-const uint16_t FIRMWARE_VER = 17;  // Added APRS/AFSK generation on ESP32
-
-// Set to true to disable USB transport detection (use BLE only, Serial still works for logging)
-#define BLE_ONLY_MODE true
+const uint16_t FIRMWARE_VER = 18;  // 18: USB+BLE coexistence, TX jitter buffer/limiter, AFSK via I2S, APRS_TX_DONE
 
 const uint32_t RSSI_REPORT_INTERVAL_MS = 100;
+const int SA818_RETRIES = 3;
 
-// Transport instances
+// Transports: USB serial (Android) and BLE (iOS). Whichever host last sent a valid frame (or, for BLE,
+// subscribed to notifications) is the active one; replies and audio go there.
 USBTransport usbTransport;
 BLETransport bleTransport;
-Transport *activeTransport = nullptr;  // Global pointer used by protocol.h
+Transport *activeTransport = &usbTransport;  // HELLO at boot goes to USB, which is what Android waits for
+bool usbHostActive         = false;
 
 DRA818 sa818_vhf(&Serial2, SA818_VHF);
 DRA818 sa818_uhf(&Serial2, SA818_UHF);
-DRA818 &sa818 = sa818_vhf;
+DRA818 *sa818 = &sa818_vhf;
 
 // Were we able to communicate with the radio module during setup()?
 const char RADIO_MODULE_NOT_FOUND = 'x';
@@ -56,8 +57,13 @@ const char RADIO_MODULE_FOUND     = 'f';
 char radioModuleStatus            = RADIO_MODULE_NOT_FOUND;
 
 boolean rssiOn = true;  // true if RSSI is enabled
+uint8_t filterFlags = 0;  // last FILTERS applied to the SA818 (FILTER_PRE etc.)
 
 Debounce squelchDebounce(100);
+
+void onFrame(FrameParser &source, RcvCommand command, uint8_t *params, size_t param_len);
+FrameParser usbParser(&usbTransport, &onFrame);
+FrameParser bleParser(&bleTransport, &onFrame);
 
 void setMode(Mode newMode) {
   if (mode == newMode) {
@@ -66,79 +72,51 @@ void setMode(Mode newMode) {
   mode = newMode;
   switch (mode) {
     case MODE_STOPPED:
-      _LOGI("MODE_STOPPED");
+      _LOGI("MODE_STOPPED (heap %u, largest %u)", ESP.getFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
       digitalWrite(hw.pins.pinPtt, HIGH);
       endI2STx();
       endI2SRx();
       break;
     case MODE_RX:
-      _LOGI("MODE_RX");
+      _LOGI("MODE_RX (heap %u, largest %u)", ESP.getFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
       digitalWrite(hw.pins.pinPtt, HIGH);
       squelchDebounce.forceState(true);
       endI2STx();
       initI2SRx();
       break;
     case MODE_TX:
-      _LOGI("MODE_TX");
-      txStartTime = millis();
-      digitalWrite(hw.pins.pinPtt, LOW);
+      _LOGI("MODE_TX (heap %u, largest %u)", ESP.getFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+      // Start the audio output before keying so it is running (and settled) when the carrier comes up.
+      // The SA818 still mutes TX audio for a while after PTT; see TX_RADIO_READY_MS.
       endI2SRx();
       initI2STx();
+      txStartTime = millis();
+      digitalWrite(hw.pins.pinPtt, LOW);
       break;
   }
 }
 
 void setup() {
-  // Early serial init for debugging
-  Serial.begin(115200);
-  delay(100);
-  Serial.println("\n\n[BOOT] setup() starting...");
-  Serial.flush();
+  usbTransport.begin();  // Serial with protocol-sized buffers; must come before any Serial output
+  DBG("\n[BOOT] setup() starting\n");
 
   boardSetup();
-  Serial.println("[BOOT] boardSetup done");
-  Serial.flush();
 
-  // Pre-allocate BOTH Opus encoder and decoder NOW, before BLE and other
-  // allocations fragment the heap. This ensures contiguous memory blocks.
-  Serial.printf("[BOOT] Pre-allocating Opus codecs, free heap: %d\n", ESP.getFreeHeap());
-  Serial.flush();
-  if (!initOpusEncoder()) {
-    Serial.println("[BOOT] ERROR: Failed to pre-allocate Opus encoder!");
+  // Pre-allocate the Opus encoder and decoder before BLE and other allocations fragment the heap.
+  if (!initOpusEncoder()) DBG("[BOOT] ERROR: Opus encoder allocation failed\n");
+  if (!initOpusDecoder()) DBG("[BOOT] ERROR: Opus decoder allocation failed\n");
+  // libopus (NONTHREADSAFE_PSEUDOSTACK) mallocs its scratch area on the first encode/decode. Do that now,
+  // while the heap is still contiguous; later the allocation fails and opus asserts.
+  {
+    static int16_t silence[OPUS_FRAME_SIZE];
+    static uint8_t pkt[OPUS_MAX_PACKET_SIZE];
+    encodeOpusFrame(silence, OPUS_FRAME_SIZE, pkt, sizeof(pkt));
+    opus_encoder_ctl(opusEncoder, OPUS_RESET_STATE);
   }
-  if (!initOpusDecoder()) {
-    Serial.println("[BOOT] ERROR: Failed to pre-allocate Opus decoder!");
-  }
-  Serial.printf("[BOOT] Opus codecs allocated, free heap: %d\n", ESP.getFreeHeap());
-  Serial.flush();
-
-  // Initialize USB transport first (handles Serial setup for logging)
-  usbTransport.begin();
-#if BLE_ONLY_MODE
-  activeTransport = nullptr;  // Wait for BLE connection
-#else
-  activeTransport = &usbTransport;  // Default to USB
-#endif
-
-  Serial.println();
-  Serial.println("===== kv4p serial output =====");
-  Serial.println("This port will emit binary data using the kv4p protocol.");
-  Serial.println("You will see watchdog resets - this is expected behavior.");
-  Serial.println("Use `logcat` or a kv4p decoder to view readable logs.");
-  Serial.println("More info: https://github.com/VanceVagell/kv4p-ht/blob/main/microcontroller-src/kv4p_ht_esp32_wroom_32/readme.md");
-  Serial.println("BLE support enabled - device name: KV4P-HT");
-  Serial.println("==============================");
-
-  // Initialize BLE transport (starts advertising)
-  Serial.println("[BOOT] Starting BLE...");
-  Serial.flush();
-  bleTransport.begin();
-  Serial.println("[BOOT] BLE started");
-  Serial.flush();
 
   // Configure watch dog timer (WDT), which will reset the system if it gets stuck somehow.
-  esp_task_wdt_init(10, true);  // Reboot if locked up for a bit
-  esp_task_wdt_add(NULL);       // Add the current task to WDT watch
+  esp_task_wdt_init(10, true);
+  esp_task_wdt_add(NULL);
   buttonsSetup();
   // Set up radio module defaults
   pinMode(hw.pins.pinPd, OUTPUT);
@@ -153,98 +131,127 @@ void setup() {
   // Communication with DRA818V radio module via GPIO pins
   Serial2.begin(9600, SERIAL_8N1, hw.pins.pinRfModuleRxd, hw.pins.pinRfModuleTxd);
   Serial2.setTimeout(10);  // Very short so we don't tie up rx audio while reading from radio module (responses are tiny so this is ok)
-  //
-  debugSetup();
+
+  txIdleBiasOn();
   // Begin in STOPPED mode
   squelched = (digitalRead(hw.pins.pinSq) == HIGH);
   setMode(MODE_STOPPED);
   ledSetup();
+  // Android opens the port (which resets us) and waits ~1 s for HELLO, so send it before BLE init.
   sendHello();
-  Serial.println("[BOOT] Setup complete!");
-  Serial.flush();
-  _LOGI("Setup is finished");
+  debugSetup();
+
+  bleTransport.begin();
+  DBG("[BOOT] BLE advertising as %s, free heap %u\n", BLE_DEVICE_NAME, ESP.getFreeHeap());
 }
 
 void doConfig(Config const &config) {
-  // Serial.println("[CONFIG] Starting radio configuration...");
-  if (hw.rfModuleType == RF_SA818_UHF) {
-    sa818 = sa818_uhf;
-  } else {
-    sa818 = sa818_vhf;
-  }
+  _LOGI("CONFIG start (heap %u)", ESP.getFreeHeap());
+  sa818 = (hw.rfModuleType == RF_SA818_UHF) ? &sa818_uhf : &sa818_vhf;
   if (hw.features.hasHL) {
     digitalWrite(hw.pins.pinHl, config.isHigh ? LOW : HIGH);
   }
   radioModuleStatus = RADIO_MODULE_NOT_FOUND;
   // The sa818.handshake() has 3 retries internally with 2 seconds between each attempt.
   // We have 3 retries on top of that, so total wait time is up to 20 seconds.
-  // This should allow the radio module to power up and respond.
   for (int i = 0; i < 3; i++) {
-    // Serial.printf("[CONFIG] Radio handshake attempt %d/3...\n", i + 1);
     esp_task_wdt_reset();
-    if (sa818.handshake()) {  //Check if radio responded to handshake attempt
+    if (sa818->handshake()) {
       radioModuleStatus = RADIO_MODULE_FOUND;
-      //  Serial.println("[CONFIG] Radio module found!");
-      sa818.volume(hw.volume);
-      sa818.filters(false, false, false);
+      sa818->volume(hw.volume);
+      sa818->filters(false, false, false);
+      filterFlags = 0;
       break;
     }
-    // Serial.println("[CONFIG] Radio handshake failed, retrying...");
   }
   uint8_t features = (hw.features.hasHL ? FEATURE_HAS_HL : 0) | (hw.features.hasPhysPTT ? FEATURE_HAS_PHY_PTT : 0);
-  // Serial.printf("[CONFIG] Sending VERSION: ver=%d, radioStatus=%c\n", FIRMWARE_VER, radioModuleStatus);
   sendVersion(FIRMWARE_VER, radioModuleStatus, USB_BUFFER_SIZE, hw.rfModuleType, features);
-  //Serial.println("[CONFIG] VERSION sent");
+  _LOGI("CONFIG done (heap %u)", ESP.getFreeHeap());
   esp_task_wdt_reset();
 }
 
+// Radio module commands can fail (e.g. a frequency outside the module's band). Retry a few times, but
+// never block forever: the watchdog would reboot us and the host would lose its session.
+bool sa818Retry(const char *what, std::function<bool()> fn) {
+  for (int i = 0; i < SA818_RETRIES; i++) {
+    esp_task_wdt_reset();
+    if (fn()) return true;
+  }
+  _LOGE("SA818 %s failed", what);
+  return false;
+}
+
+uint16_t aprsLeadMs = 0;
+uint16_t aprsPreAudioMs = 0;  // silence after keying, before the AFSK starts
+
+void transmitAprs(const uint8_t *frame, size_t len) {
+  if (!ax25FrameValid(frame, len)) {
+    _LOGE("APRS frame rejected: %u bytes, bad length or FCS", (unsigned)len);
+    sendAprsTxDone(false);
+    return;
+  }
+  if (mode == MODE_TX) {  // voice PTT is held; don't key over it
+    sendAprsTxDone(false);
+    return;
+  }
+  Mode prev = mode;
+  setMode(MODE_TX);  // keys PTT and starts the I2S output
+  transmitAx25Frame(frame, len, filterFlags & FILTER_PRE);
+  txDrain();
+  setMode(prev == MODE_STOPPED ? MODE_STOPPED : MODE_RX);
+  sendAprsTxDone(true);
+}
+
 void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
-  // Serial.printf("[PROTOCOL] Received command: 0x%02X, param_len: %d\n", command, param_len);
   switch (command) {
     case COMMAND_HOST_CONFIG:
-      // Serial.println("[PROTOCOL] Processing CONFIG command");
       if (param_len == sizeof(Config)) {
         Config config;
         memcpy(&config, params, sizeof(Config));
         doConfig(config);
-        esp_task_wdt_reset();
       }
       break;
     case COMMAND_HOST_FILTERS:
       if (param_len == sizeof(Filters)) {
         Filters filters;
         memcpy(&filters, params, sizeof(Filters));
-        while (!sa818.filters((filters.flags & FILTER_PRE), (filters.flags & FILTER_HIGH), (filters.flags & FILTER_LOW)));
-        esp_task_wdt_reset();
+        if (sa818Retry("filters", [&] {
+              return sa818->filters((filters.flags & FILTER_PRE), (filters.flags & FILTER_HIGH), (filters.flags & FILTER_LOW));
+            })) {
+          filterFlags = filters.flags;
+        }
       }
       break;
     case COMMAND_HOST_GROUP:
       if (param_len == sizeof(Group)) {
         Group group;
         memcpy(&group, params, sizeof(Group));
-        while (!sa818.group(group.bw, group.freq_tx, group.freq_rx, group.ctcss_tx, group.squelch, group.ctcss_rx));
-        esp_task_wdt_reset();
-        if (mode == MODE_STOPPED) {
+        bool ok = sa818Retry("group", [&] {
+          return sa818->group(group.bw, group.freq_tx, group.freq_rx, group.ctcss_tx, group.squelch, group.ctcss_rx);
+        });
+        if (ok && mode == MODE_STOPPED) {
           setMode(MODE_RX);
         }
       }
       break;
     case COMMAND_HOST_STOP:
       setMode(MODE_STOPPED);
-      esp_task_wdt_reset();
       break;
     case COMMAND_HOST_PTT_DOWN:
-      setMode(MODE_TX);
-      esp_task_wdt_reset();
+      if (mode == MODE_TX) {
+        txCancelRelease();  // re-keyed while the previous transmission was still playing out
+      } else {
+        setMode(MODE_TX);
+      }
       break;
     case COMMAND_HOST_PTT_UP:
-      setMode(MODE_RX);
-      esp_task_wdt_reset();
+      if (mode == MODE_TX) {
+        txRequestRelease();  // unkeys after the queued audio has been played (see txAudioLoop)
+      }
       break;
     case COMMAND_HOST_TX_AUDIO:
       if (mode == MODE_TX) {
         processTxAudio(params, param_len);
-        esp_task_wdt_reset();
       }
       break;
     case COMMAND_HOST_HL:
@@ -254,53 +261,74 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
         if (hw.features.hasHL) {
           digitalWrite(hw.pins.pinHl, hl.isHigh ? LOW : HIGH);
         }
-        esp_task_wdt_reset();
       }
       break;
     case COMMAND_HOST_RSSI:
       if (param_len == sizeof(RSSIState)) {
         RSSIState rssiState;
         memcpy(&rssiState, params, sizeof(RSSIState));
-        rssiState.on ? rssiOn = true : rssiOn = false;
+        rssiOn = rssiState.on;
       }
       break;
     case COMMAND_HOST_APRS:
-      // APRS packet transmission - generate AFSK directly on ESP32 using DAC
-      // params contains complete AX.25 frame with CRC already appended
-      if (param_len > 0 && param_len <= 512) {
-        Serial.printf("[APRS] Received %d byte AX.25 frame for TX\n", param_len);
-
-        // Enable pre-emphasis for AFSK (compensates for FM de-emphasis on RX)
-        // Parameters: pre-emphasis, high-pass, low-pass
-        while (!sa818.filters(true, false, false));
-
-        // Stop RX audio (don't use setMode to avoid I2S TX init)
-        endI2SRx();
-
-        // Key PTT manually
-        digitalWrite(hw.pins.pinPtt, LOW);
-        mode = MODE_TX;
-
-        // Small delay for radio to stabilize after PTT
-        delay(100);
-        esp_task_wdt_reset();
-
-        // Generate and transmit AFSK audio using direct DAC output
-        transmitAprsPacket(i2sOutput, params, param_len);
-
-        // Small delay after transmission
-        delay(100);
-        esp_task_wdt_reset();
-
-        // Unkey PTT and return to RX mode
-        digitalWrite(hw.pins.pinPtt, HIGH);
-        mode = MODE_RX;
-        initI2SRx();
-
-        _LOGI("APRS TX complete");
-        esp_task_wdt_reset();
+      // Complete AX.25 frame with FCS; the ESP32 generates the AFSK and handles PTT.
+      transmitAprs(params, param_len);
+      break;
+#ifndef RELEASE
+    case COMMAND_HOST_DEBUG_CAPTURE:
+      if (param_len == 2) {
+        uint16_t n;
+        memcpy(&n, params, 2);
+        startRxCapture(n);
       }
       break;
+    case COMMAND_HOST_DEBUG_ADC:
+      if (param_len == 5) {
+        memcpy(&rxAdcRateRequest, params, 4);
+        rxAdcApll = params[4];
+        if (mode == MODE_RX) {
+          endI2SRx();
+          initI2SRx();
+        }
+      }
+      break;
+    case COMMAND_HOST_DEBUG_OPUS:
+      if (param_len == 5) {
+        uint32_t br;
+        memcpy(&br, params, 4);
+        opus_encoder_ctl(opusEncoder, OPUS_SET_BITRATE(br));
+        opus_encoder_ctl(opusEncoder, OPUS_SET_COMPLEXITY(params[4]));
+        if (mode == MODE_RX) {
+          endI2SRx();
+          initI2SRx();
+        }
+      }
+      break;
+#endif
+    default:
+      break;
+  }
+  esp_task_wdt_reset();
+}
+
+// A valid frame arrived: its transport becomes the active host link.
+void onFrame(FrameParser &source, RcvCommand command, uint8_t *params, size_t param_len) {
+  if (activeTransport != source.transport) {
+    activeTransport = source.transport;
+    DBG("[TRANSPORT] host now on %s\n", source.transport == &bleTransport ? "BLE" : "USB");
+  }
+  usbHostActive = (activeTransport == &usbTransport);
+  handleCommands(command, params, param_len);
+}
+
+void statsLoop() {
+  static uint32_t last = 0;
+  if (mode == MODE_RX && millis() - last > 10000) {
+    last = millis();
+    _LOGI("[STATS] rx frames %u, raw ADC rate %.0f Hz, max loop gap %lld us (%u > 50 ms), max read %lld us, read-wait %.0f%%, opus %.0f%% (core 0), encoder drops %u, heap %u (largest DMA block %u)", rxFramesSent,
+        rxRawSamples * 1e6 / (double)(esp_timer_get_time() - rxStartUs), rxMaxReadGapUs, rxLongGaps, rxMaxReadUs,
+        100.0 * rxReadWaitUs / (esp_timer_get_time() - rxStartUs), 100.0 * rxEncodeUs / (esp_timer_get_time() - rxStartUs), rxEncoderDrops,
+        ESP.getFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
   }
 }
 
@@ -309,7 +337,6 @@ void rssiLoop() {
     EVERY_N_MILLISECONDS(RSSI_REPORT_INTERVAL_MS) {
       // TODO fix the dra818 library's implementation of rssi(). Right now it just drops the
       // return value from the module, and just tells us success/fail.
-      // int rssi = dra->rssi();
       Serial2.println("RSSI?");
       String rssiResponse = Serial2.readString();
       if (rssiResponse.length() > 7) {
@@ -324,55 +351,22 @@ void rssiLoop() {
   }
 }
 
-// Handle transport switching (USB takes priority over BLE unless BLE_ONLY_MODE)
 void transportLoop() {
-#if BLE_ONLY_MODE
-  // BLE only mode - ignore USB transport, use BLE exclusively
-  if (bleTransport.isConnected()) {
-    if (activeTransport != &bleTransport) {
-      activeTransport = &bleTransport;
-      Serial.println("[TRANSPORT] BLE connected - sending HELLO");
-      sendHello();
-      esp_task_wdt_reset();
-      Serial.println("[TRANSPORT] HELLO sent");
-    }
-  } else if (activeTransport == &bleTransport) {
-    // BLE disconnected
-    Serial.println("[TRANSPORT] BLE disconnected");
-    activeTransport = nullptr;
-    if (mode != MODE_STOPPED) {
-      setMode(MODE_STOPPED);
-    }
+  // A BLE client finished subscribing: it becomes the host and gets the HELLO it is waiting for.
+  if (bleTransport.takeSubscribeEvent()) {
+    activeTransport = &bleTransport;
+    usbHostActive   = false;
+    sendHello();
+    _LOGI("BLE client subscribed (heap %u, largest %u)", ESP.getFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
   }
-#else
-  // USB takes priority when connected
-  if (usbTransport.isConnected()) {
-    if (activeTransport != &usbTransport) {
-      activeTransport = &usbTransport;
-      _LOGI("Switched to USB transport");
-      // Send hello on new transport
-      sendHello();
-      esp_task_wdt_reset();
-    }
+  // The BLE host went away: stop the radio (nobody is listening or keying) and fall back to USB.
+  if (activeTransport == &bleTransport && !bleTransport.isConnected()) {
+    DBG("[TRANSPORT] BLE disconnected (rx audio frames %u, raw ADC rate %.0f Hz, max loop gap %lld us, max read %lld us, dropped frames %u, rx overflows %u)\n",
+        rxFramesSent, rxRawSamples * 1e6 / (double)(esp_timer_get_time() - rxStartUs), rxMaxReadGapUs, rxMaxReadUs,
+        bleTransport.droppedFrames(), bleTransport.rxOverflows());
+    activeTransport = &usbTransport;
+    setMode(MODE_STOPPED);
   }
-  // Fall back to BLE if USB not connected and BLE is connected
-  else if (bleTransport.isConnected()) {
-    if (activeTransport != &bleTransport) {
-      activeTransport = &bleTransport;
-      _LOGI("Switched to BLE transport");
-      // Send hello on new transport
-      sendHello();
-      esp_task_wdt_reset();
-    }
-  }
-  // No transport connected - keep current selection but stop radio activity
-  else if (activeTransport != nullptr && !activeTransport->isConnected()) {
-    // Optionally stop radio when no transport is connected
-    if (mode != MODE_STOPPED) {
-      setMode(MODE_STOPPED);
-    }
-  }
-#endif
 }
 
 void loop() {
@@ -380,12 +374,13 @@ void loop() {
   debugLoop();
   ledLoop();
   buttonsLoop();
-  transportLoop();  // Check for transport changes
-  protocolLoop();
+  transportLoop();
+  bleTransport.pump();
+  usbParser.loop();
+  bleParser.loop();
   rxAudioLoop();
   txAudioLoop();
   rssiLoop();
-
-  // Always feed watchdog at end of loop (rxAudioLoop only feeds in MODE_RX)
+  statsLoop();
   esp_task_wdt_reset();
 }

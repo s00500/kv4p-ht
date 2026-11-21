@@ -229,6 +229,7 @@ class AprsPacketBuilder {
   String? _messageTarget;
   String? _messageBody;
   String? _messageNumber;
+  String? _replyAck;
 
   /// Set source callsign
   AprsPacketBuilder source(String call, {int ssid = 0}) {
@@ -287,10 +288,27 @@ class AprsPacketBuilder {
   }
 
   /// Set as message packet
-  AprsPacketBuilder message(String target, String body, {String? msgNumber}) {
+  ///
+  /// [replyAck]: null sends "{MM" (APRS 1.0.1), '' sends "{MM}" and 'AA'
+  /// sends "{MM}AA" (reply-ack extension).
+  AprsPacketBuilder message(
+    String target,
+    String body, {
+    String? msgNumber,
+    String? replyAck,
+  }) {
     _messageTarget = target;
     _messageBody = body;
     _messageNumber = msgNumber;
+    _replyAck = replyAck;
+    return this;
+  }
+
+  /// Set path from a list of digipeater aliases (e.g. ['WIDE1-1', 'WIDE2-1'])
+  AprsPacketBuilder path(List<String> digis) {
+    _digipeaters
+      ..clear()
+      ..addAll(digis);
     return this;
   }
 
@@ -301,9 +319,10 @@ class AprsPacketBuilder {
 
     final destCall = _destCall ?? 'APRS';
 
-    // Build payload: !position[comment]
+    // Build payload: =position[comment]
+    // '=' (instead of '!') advertises that this station can receive messages
     final payload = StringBuffer();
-    payload.write('!'); // DTI for position without timestamp
+    payload.write('='); // DTI for position without timestamp, messaging capable
     payload.write(_position!.toUncompressed());
     if (_comment != null) {
       payload.write(_comment);
@@ -313,7 +332,7 @@ class AprsPacketBuilder {
       source: Callsign.withSsid(_sourceCall!, _sourceSsid),
       destination: Callsign.withSsid(destCall, _destSsid),
       digipeaters: _digipeaters.map((d) => Digipeater(d)).toList(),
-      dti: '!',
+      dti: '=',
       payload: Uint8List.fromList(payload.toString().codeUnits),
       type: AprsType.position,
       position: _position,
@@ -333,6 +352,7 @@ class AprsPacketBuilder {
       targetCallsign: _messageTarget!,
       messageBody: _messageBody!,
       messageNumber: _messageNumber,
+      replyAck: _replyAck,
     );
 
     return AprsPacket(

@@ -1,16 +1,32 @@
 /// APRS Message Packet
 ///
-/// Handles point-to-point messages, acknowledgments, and rejections.
-/// Format: :ADDRESSEE:message{msgno
+/// Handles point-to-point messages, acknowledgments, and rejections
+/// (APRS 1.0.1 chapter 14) including the reply-ack extension
+/// (http://www.aprs.org/aprs11/replyacks.txt).
+///
+/// Formats:
+///   :ADDRESSEE:message text           (no ack requested)
+///   :ADDRESSEE:message text{MM        (ack requested, APRS 1.0.1)
+///   :ADDRESSEE:message text{MM}       (ack requested, sender is reply-ack capable)
+///   :ADDRESSEE:message text{MM}AA     (as above, plus a piggybacked ack for AA)
+///   :ADDRESSEE:ackMM                  (ack, may also be ackMM}AA)
+///   :ADDRESSEE:rejMM                  (reject)
 class MessagePacket {
-  /// Target callsign (addressee)
+  /// Target callsign (addressee), upper case, without padding
   final String targetCallsign;
 
-  /// Message body text
+  /// Message body text ('ack' / 'rej' for acknowledgments / rejections)
   final String messageBody;
 
-  /// Message number for ack/rej (1-5 chars)
+  /// Message number (1-5 chars). For a received ack/rej this is the number
+  /// being acknowledged with any reply-ack suffix removed ("MM" of "MM}AA").
+  /// For an outgoing ack/rej it is copied verbatim after 'ack'/'rej'.
   final String messageNumber;
+
+  /// Reply-ack field. `null` means the plain APRS 1.0.1 "{MM" format.
+  /// An empty string means "{MM}" (reply-ack capable, nothing to ack) and a
+  /// non-empty value means "{MM}AA" (also acknowledges our message AA).
+  final String? replyAck;
 
   /// Whether this is an acknowledgment
   final bool isAck;
@@ -25,10 +41,18 @@ class MessagePacket {
     required this.targetCallsign,
     required this.messageBody,
     this.messageNumber = '',
+    this.replyAck,
     this.isAck = false,
     this.isRej = false,
     this.hasFault = false,
   });
+
+  static final RegExp _ackRejPattern = RegExp(
+    r'^(ack|rej)([A-Za-z0-9]{1,5})(\}[A-Za-z0-9]{0,5})?$',
+    caseSensitive: false,
+  );
+  static final RegExp _msgIdPattern =
+      RegExp(r'^([A-Za-z0-9]{1,5})(\}([A-Za-z0-9]{0,5}))?$');
 
   /// Parse from raw APRS message body bytes
   ///
@@ -37,7 +61,11 @@ class MessagePacket {
   factory MessagePacket.fromBytes(List<int> bodyBytes) {
     final message = String.fromCharCodes(bodyBytes);
 
-    if (message.length < 2) {
+    // The addressee field is fixed at 9 characters, followed by ':'.
+    // Be lenient with senders that do not pad it.
+    int sep = message.length > 10 && message[10] == ':' ? 10 : -1;
+    if (sep < 0 && message.length > 1) sep = message.indexOf(':', 1);
+    if (!message.startsWith(':') || sep < 2) {
       return MessagePacket(
         targetCallsign: '',
         messageBody: '',
@@ -45,50 +73,41 @@ class MessagePacket {
       );
     }
 
-    // Find the second colon (after addressee)
-    final msgSpc = message.indexOf(':', 2);
-    String targetCallsign;
+    final targetCallsign = message.substring(1, sep).trim().toUpperCase();
+    // Trailing whitespace / CR / LF is not part of the text or the msg id
+    final text = message.substring(sep + 1).trimRight();
 
-    if (msgSpc < 1) {
-      targetCallsign = 'UNKNOWN';
-    } else {
-      // Addressee is 9 chars, padded with spaces
-      targetCallsign = message.substring(1, msgSpc).trim().toUpperCase();
+    // Acknowledgment / rejection: the whole text is ackMM or rejMM
+    // (optionally ackMM}AA from reply-ack capable stations).
+    final ackMatch = _ackRejPattern.firstMatch(text);
+    if (ackMatch != null) {
+      final isAck = ackMatch.group(1)!.toLowerCase() == 'ack';
+      return MessagePacket(
+        targetCallsign: targetCallsign,
+        messageBody: isAck ? 'ack' : 'rej',
+        messageNumber: ackMatch.group(2)!,
+        isAck: isAck,
+        isRej: !isAck,
+      );
     }
 
-    // Find message number (after '{')
-    final msgNumberIdx = message.lastIndexOf('{');
-    String messageNumber = '';
-    String messageBody;
-
+    // Message number after the last '{'
+    final msgNumberIdx = text.lastIndexOf('{');
     if (msgNumberIdx > -1) {
-      messageNumber = message.substring(msgNumberIdx + 1);
-      messageBody = message.substring(11, msgNumberIdx);
-    } else {
-      messageBody = message.length > 11 ? message.substring(11) : '';
-    }
-
-    // Check for ack/rej
-    final lcMsg = messageBody.toLowerCase();
-    bool isAck = false;
-    bool isRej = false;
-
-    if (lcMsg.startsWith('ack')) {
-      isAck = true;
-      messageNumber = messageBody.substring(3);
-      messageBody = 'ack';
-    } else if (lcMsg.startsWith('rej')) {
-      isRej = true;
-      messageNumber = messageBody.substring(3);
-      messageBody = 'rej';
+      final idMatch = _msgIdPattern.firstMatch(text.substring(msgNumberIdx + 1));
+      if (idMatch != null) {
+        return MessagePacket(
+          targetCallsign: targetCallsign,
+          messageBody: text.substring(0, msgNumberIdx),
+          messageNumber: idMatch.group(1)!,
+          replyAck: idMatch.group(2) != null ? idMatch.group(3)! : null,
+        );
+      }
     }
 
     return MessagePacket(
       targetCallsign: targetCallsign,
-      messageBody: messageBody,
-      messageNumber: messageNumber,
-      isAck: isAck,
-      isRej: isRej,
+      messageBody: text,
     );
   }
 
@@ -97,17 +116,22 @@ class MessagePacket {
     required String targetCallsign,
     required String messageBody,
     String? messageNumber,
+    String? replyAck,
   }) {
     return MessagePacket(
       targetCallsign: targetCallsign.toUpperCase(),
       messageBody: messageBody,
       messageNumber: messageNumber ?? '',
+      replyAck: replyAck,
       isAck: messageBody.toLowerCase() == 'ack',
       isRej: messageBody.toLowerCase() == 'rej',
     );
   }
 
-  /// Create an acknowledgment for a received message
+  /// Create an acknowledgment for a received message.
+  ///
+  /// [messageNumber] must be the message id exactly as received (for a
+  /// reply-ack message "MM}AA" that is "MM}AA", see [rawMessageId]).
   factory MessagePacket.ack({
     required String targetCallsign,
     required String messageNumber,
@@ -133,6 +157,14 @@ class MessagePacket {
     );
   }
 
+  /// The message id as it appeared after '{' ("MM", "MM}" or "MM}AA").
+  /// This is what an ack/rej has to echo back.
+  String get rawMessageId =>
+      replyAck == null ? messageNumber : '$messageNumber}$replyAck';
+
+  /// Whether the sender advertised reply-ack capability ("{MM}")
+  bool get isReplyAckCapable => replyAck != null;
+
   /// Convert to APRS message format string
   ///
   /// Format: :ADDRESSEE:message{msgno
@@ -144,7 +176,7 @@ class MessagePacket {
     if (isAck || isRej) {
       return ':$paddedTarget:$messageBody$messageNumber';
     } else if (messageNumber.isNotEmpty) {
-      return ':$paddedTarget:$messageBody{$messageNumber';
+      return ':$paddedTarget:$messageBody{$rawMessageId';
     } else {
       return ':$paddedTarget:$messageBody';
     }

@@ -212,14 +212,19 @@ public final class Protocol {
                 .filter(p -> len == 12)
                 .map(ByteBuffer::wrap)
                 .map(b -> b.order(ByteOrder.LITTLE_ENDIAN))
-                .map(b -> FirmwareVersion.builder()
-                    .ver(b.getShort())
-                    .radioModuleStatus(RadioStatus.fromValue((char) b.get()))
-                    .windowSize(b.getInt())
-                    .moduleType(RfModuleType.fromValue(b.getInt()))
-                    .hasHl((b.get() & 0x01) != 0)
-                    .hasPhysPtt((b.get() & 0x02) != 0)
-                    .build());
+                .map(b -> {
+                    FirmwareVersion.FirmwareVersionBuilder v = FirmwareVersion.builder()
+                        .ver(b.getShort())
+                        .radioModuleStatus(RadioStatus.fromValue((char) b.get()))
+                        .windowSize(b.getInt())
+                        .moduleType(RfModuleType.fromValue(b.getInt()));
+                    // One features byte holds both flags (reading it twice took hasPhysPtt from
+                    // the byte after the 12-byte struct).
+                    byte features = b.get();
+                    return v.hasHl((features & 0x01) != 0)
+                        .hasPhysPtt((features & 0x02) != 0)
+                        .build();
+                });
         }
     }
 

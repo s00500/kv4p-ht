@@ -17,448 +17,127 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 #pragma once
 
-#include <Arduino.h>
-#include <AudioTools.h>
-#include <driver/dac.h>
-#include <driver/sigmadelta.h>
-#include "globals.h"
-
-// Use sigma-delta for cleaner audio output (vs direct 8-bit DAC)
-// Sigma-delta provides better frequency response and less quantization noise
-#define USE_SIGMADELTA_OUTPUT 1
-#define SIGMADELTA_GPIO GPIO_NUM_25
-#define SIGMADELTA_PRESCALE 80  // Clock prescaler for sigma-delta
-
-// AFSK Bell 202 parameters
-// At 22050 Hz: 1200 Hz = 18.4 samples/cycle, 2200 Hz = 10 samples/cycle
-// Using original sample rate to fit in fragmented heap memory
-static const int AFSK_SAMPLE_RATE       = 22050;  // Fits in memory with longer preamble
-static const int AFSK_MARK_FREQ         = 1200;   // Binary 1
-static const int AFSK_SPACE_FREQ        = 2200;   // Binary 0
-static const int AFSK_BAUD_RATE         = 1200;
-static const float AFSK_SAMPLES_PER_BIT = (float)AFSK_SAMPLE_RATE / AFSK_BAUD_RATE;
-static const float AFSK_AMPLITUDE       = 0.95f;  // High amplitude for strong signal
-
-// AX.25 flags - longer preamble helps receivers lock onto the signal
-static const uint8_t AX25_FLAG   = 0x7E;
-static const int PREAMBLE_FLAGS  = 50;  // Increased from 40 - fits in ESP32 memory
-static const int POSTAMBLE_FLAGS = 8;   // Increased from 5 for cleaner packet end
-
-// AFSK modulator state
-static float afskPhase     = 0;
-static int currentAfskFreq = AFSK_MARK_FREQ;
-
-// Pre-computed sine table for faster generation
-// 512 entries (vs 256) reduces interpolation error for smoother waveforms
-static const int SINE_TABLE_SIZE = 512;
-static int16_t sineTable[SINE_TABLE_SIZE];
-static bool sineTableInitialized = false;
-
-void initSineTable() {
-  if (sineTableInitialized) return;
-  for (int i = 0; i < SINE_TABLE_SIZE; i++) {
-    sineTable[i] = (int16_t)(sin(2.0 * PI * i / SINE_TABLE_SIZE) * 32767 * AFSK_AMPLITUDE);
-  }
-  sineTableInitialized = true;
-}
-
-/**
- * Test function: Output pure sine waves to verify output timing
- * Outputs 500ms of 1200 Hz, then 500ms of 2200 Hz
- * Uses CPU cycle counting for precise timing
- */
-void testAfskTones() {
-  initSineTable();
-
-  // Use cycle-based timing for precision
-  uint32_t cpuFreqHz       = ESP.getCpuFreqMHz() * 1000000UL;
-  uint32_t cyclesPerSample = cpuFreqHz / AFSK_SAMPLE_RATE;
-
-  Serial.printf("[AFSK TEST] CPU: %d MHz, cycles/sample: %d\n", ESP.getCpuFreqMHz(), cyclesPerSample);
-  Serial.printf("[AFSK TEST] Sample rate: %d Hz\n", AFSK_SAMPLE_RATE);
-
-#if USE_SIGMADELTA_OUTPUT
-  Serial.println("[AFSK TEST] Using sigma-delta output");
-  sigmadelta_config_t sigmadelta_cfg = {
-    .channel             = SIGMADELTA_CHANNEL_0,
-    .sigmadelta_duty     = 0,
-    .sigmadelta_prescale = SIGMADELTA_PRESCALE,
-    .sigmadelta_gpio     = SIGMADELTA_GPIO,
-  };
-  sigmadelta_config(&sigmadelta_cfg);
-#else
-  Serial.println("[AFSK TEST] Using direct DAC output");
-  dac_output_enable(DAC_CHANNEL_1);
-#endif
-
-  Serial.println("[AFSK TEST] Playing 1200 Hz for 500ms...");
-  esp_task_wdt_reset();
-
-  // 1200 Hz test tone - 500ms
-  float phase        = 0;
-  float phaseInc1200 = 2.0f * PI * 1200.0f / AFSK_SAMPLE_RATE;
-  int samples500ms   = AFSK_SAMPLE_RATE / 2;  // 500ms worth
-
-  uint32_t startCycle = ESP.getCycleCount();
-  uint32_t startMs    = millis();
-
-  for (int i = 0; i < samples500ms; i++) {
-    int tableIndex = (int)(phase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
-#if USE_SIGMADELTA_OUTPUT
-    int8_t duty = (int8_t)((sineTable[tableIndex] * 108) >> 15);
-    sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, duty);
-#else
-    uint8_t dacValue = (uint8_t)((sineTable[tableIndex] + 32768) >> 8);
-    dac_output_voltage(DAC_CHANNEL_1, dacValue);
-#endif
-    phase += phaseInc1200;
-    if (phase >= 2.0f * PI) phase -= 2.0f * PI;
-
-    // Precise cycle-based wait
-    uint32_t targetCycle = startCycle + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
-    while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0);
-  }
-
-  uint32_t elapsed1200Ms = millis() - startMs;
-  Serial.printf("[AFSK TEST] 1200 Hz done in %d ms (expected 500)\n", elapsed1200Ms);
-
-  esp_task_wdt_reset();
-  Serial.println("[AFSK TEST] Playing 2200 Hz for 500ms...");
-
-  // 2200 Hz test tone - 500ms
-  float phaseInc2200 = 2.0f * PI * 2200.0f / AFSK_SAMPLE_RATE;
-
-  startCycle = ESP.getCycleCount();
-  startMs    = millis();
-
-  for (int i = 0; i < samples500ms; i++) {
-    int tableIndex = (int)(phase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
-#if USE_SIGMADELTA_OUTPUT
-    int8_t duty = (int8_t)((sineTable[tableIndex] * 108) >> 15);
-    sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, duty);
-#else
-    uint8_t dacValue = (uint8_t)((sineTable[tableIndex] + 32768) >> 8);
-    dac_output_voltage(DAC_CHANNEL_1, dacValue);
-#endif
-    phase += phaseInc2200;
-    if (phase >= 2.0f * PI) phase -= 2.0f * PI;
-
-    uint32_t targetCycle = startCycle + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
-    while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0);
-  }
-
-  uint32_t elapsed2200Ms = millis() - startMs;
-  Serial.printf("[AFSK TEST] 2200 Hz done in %d ms (expected 500)\n", elapsed2200Ms);
-
-  // Silence
-#if USE_SIGMADELTA_OUTPUT
-  sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, 0);
-#else
-  dac_output_voltage(DAC_CHANNEL_1, 128);
-  dac_output_disable(DAC_CHANNEL_1);
-#endif
-
-  esp_task_wdt_reset();
-  Serial.println("[AFSK TEST] Complete - check spectrogram for 1200/2200 Hz tones");
-}
-
-// Generate a single AFSK sample
-inline int16_t generateAfskSample() {
-  float phaseIncrement = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
-  int tableIndex       = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
-  int16_t sample       = sineTable[tableIndex];
-  afskPhase += phaseIncrement;
-  if (afskPhase >= 2.0f * PI) {
-    afskPhase -= 2.0f * PI;
-  }
-  return sample;
-}
-
-// Generate AFSK samples for one bit and write to I2S
-// Uses NRZI encoding: 0 = toggle frequency, 1 = keep frequency
-void generateBitSamples(I2SStream& output, int bit, int16_t* buffer, int bufferSize) {
-  // NRZI: toggle on 0, stay on 1
-  if (bit == 0) {
-    currentAfskFreq = (currentAfskFreq == AFSK_MARK_FREQ) ? AFSK_SPACE_FREQ : AFSK_MARK_FREQ;
-  }
-
-  int samplesForBit = (int)AFSK_SAMPLES_PER_BIT;
-  int bufferIndex   = 0;
-
-  for (int i = 0; i < samplesForBit; i++) {
-    buffer[bufferIndex++] = generateAfskSample();
-
-    // Write when buffer is full
-    if (bufferIndex >= bufferSize) {
-      output.write((uint8_t*)buffer, bufferIndex * sizeof(int16_t));
-      bufferIndex = 0;
-    }
-  }
-
-  // Write remaining samples
-  if (bufferIndex > 0) {
-    output.write((uint8_t*)buffer, bufferIndex * sizeof(int16_t));
-  }
-}
-
-// Generate AFSK for a single byte with bit-stuffing state
-// Returns number of consecutive 1s for bit-stuffing tracking
-int generateByteSamples(I2SStream& output, uint8_t byte, int consecutiveOnes, int16_t* buffer, int bufferSize) {
-  for (int i = 0; i < 8; i++) {
-    int bit = (byte >> i) & 1;
-    generateBitSamples(output, bit, buffer, bufferSize);
-
-    if (bit == 1) {
-      consecutiveOnes++;
-      if (consecutiveOnes == 5) {
-        // Bit stuffing: insert a 0 after 5 consecutive 1s
-        generateBitSamples(output, 0, buffer, bufferSize);
-        consecutiveOnes = 0;
-      }
-    } else {
-      consecutiveOnes = 0;
-    }
-  }
-  return consecutiveOnes;
-}
-
-// Generate AFSK for flag byte (no bit-stuffing)
-void generateFlagSamples(I2SStream& output, int16_t* buffer, int bufferSize) {
-  // Flag pattern: 01111110 (LSB first)
-  const int flagBits[] = {0, 1, 1, 1, 1, 1, 1, 0};
-  for (int i = 0; i < 8; i++) {
-    generateBitSamples(output, flagBits[i], buffer, bufferSize);
-  }
-}
-
-/**
- * Transmit an AX.25/APRS packet using AFSK modulation
- * Pre-generates all samples into a buffer, then writes to I2S
+/*
+ * Bell 202 AFSK (1200 baud, mark 1200 Hz / space 2200 Hz) generator for APRS / AX.25.
  *
- * @param output The I2S output stream (should be configured for 16kHz mono PDM)
- * @param ax25Frame The complete AX.25 frame WITH FCS/CRC already appended
- * @param frameLen Length of the frame including CRC
+ * Samples go through the same I2S PDM output as voice (txAudio.h), so timing comes from the I2S clock
+ * and the level matches the voice path. The host sends a complete AX.25 frame including FCS; the
+ * ESP32 adds flags, bit stuffing and NRZI. Generating AFSK here (instead of sending it as Opus audio)
+ * keeps the waveform clean: lossy codecs smear the 1200/2200 Hz phase transitions.
  */
-void transmitAprsPacket(I2SStream& output, const uint8_t* ax25Frame, size_t frameLen) {
-  initSineTable();
 
-  // Reset modulator state
-  afskPhase       = 0;
-  currentAfskFreq = AFSK_MARK_FREQ;
+#include <Arduino.h>
+#include "globals.h"
+#include "txAudio.h"
 
-  // Calculate max samples needed at 22050 Hz (~18.4 samples/bit):
-  // Preamble: 50 flags * 8 bits * 18.4 samples = ~7350
-  // Frame: ~50 bytes * 8 bits * 18.4 samples (with stuffing) = ~8300
-  // Postamble: 8 flags * 8 bits * 18.4 samples = ~1176
-  // Total: ~17000 samples for typical APRS frames (40KB buffer has headroom)
-  // Note: Heap is fragmented, so we use smaller buffer that can be allocated
-  static const int MAX_AFSK_SAMPLES = 20000;
-  int16_t* afskBuffer               = (int16_t*)malloc(MAX_AFSK_SAMPLES * sizeof(int16_t));
-  if (!afskBuffer) {
-    Serial.println("[APRS] ERROR: Failed to allocate AFSK buffer!");
-    return;
+#define AFSK_BAUD       1200
+#define AFSK_MARK_HZ    1200
+#define AFSK_SPACE_HZ   2200
+// Peak amplitude in PDM full-scale units: below the SA818 mic-input clip point (see TX_LIMIT_CEILING),
+// -24.3 dBFS, ~2.7 kHz deviation in wide mode. With the SA818's pre-emphasis on, 2200 Hz gets ~+6 dB and
+// ran into the radio's deviation limiter (~3.7 kHz), so the level is reduced then: 1200 Hz ~1.4 kHz,
+// 2200 Hz ~3 kHz deviation, like a TNC feeding a radio's mic input.
+#define AFSK_AMPLITUDE          2000
+#define AFSK_AMPLITUDE_PREEMPH  1000
+// Flags sent before the frame. The SA818 itself passes no TX audio for ~550 ms after PTT and fades it in
+// over ~200 ms; the delay varied between ~0.75 and ~0.95 s until full level in HackRF captures. Receivers
+// need some full-level flags after that to settle. Measured with direwolf: 300 ms never decoded.
+#define AFSK_TXDELAY_MS 1250
+#define AFSK_TAIL_FLAGS 6
+#define AX25_FLAG       0x7E
+#define AX25_MIN_FRAME  18   // 2 addresses (14) + control + PID + FCS (2)
+#define AX25_MAX_FRAME  400
+
+class AfskModulator {
+public:
+  void begin(float amplitude) {
+    amp = amplitude;
+    phase = 0;
+    tone = AFSK_MARK_HZ;
+    bitCount = 0;
+    sampleCount = 0;
+    ones = 0;
+    fill = 0;
   }
 
-  Serial.printf("[APRS] Generating AFSK for %d byte frame\n", frameLen);
-
-  // Debug: print first 20 bytes of frame in hex
-  Serial.print("[APRS] Frame hex: ");
-  for (size_t i = 0; i < min(frameLen, (size_t)20); i++) {
-    Serial.printf("%02X ", ax25Frame[i]);
-  }
-  Serial.println(frameLen > 20 ? "..." : "");
-
-  uint32_t genStart = millis();
-
-  int sampleIndex = 0;
-
-  // Track fractional sample position for accurate timing
-  float sampleAccumulator = 0.0f;
-
-  // Helper to add a bit's worth of samples with fractional accumulation
-  auto addBit = [&](int bit) {
-    // NRZI: toggle on 0
-    if (bit == 0) {
-      currentAfskFreq = (currentAfskFreq == AFSK_MARK_FREQ) ? AFSK_SPACE_FREQ : AFSK_MARK_FREQ;
-    }
-    // Generate samples for this bit using fractional accumulation
-    float phaseIncrement = 2.0f * PI * currentAfskFreq / AFSK_SAMPLE_RATE;
-    sampleAccumulator += AFSK_SAMPLES_PER_BIT;
-    int samplesToGenerate = (int)sampleAccumulator;
-    sampleAccumulator -= samplesToGenerate;
-
-    for (int s = 0; s < samplesToGenerate && sampleIndex < MAX_AFSK_SAMPLES; s++) {
-      int tableIndex            = (int)(afskPhase * SINE_TABLE_SIZE / (2.0f * PI)) & (SINE_TABLE_SIZE - 1);
-      afskBuffer[sampleIndex++] = sineTable[tableIndex];
-      afskPhase += phaseIncrement;
-      if (afskPhase >= 2.0f * PI) afskPhase -= 2.0f * PI;
-    }
-  };
-
-  // Preamble flags (no bit stuffing)
-  for (int f = 0; f < PREAMBLE_FLAGS; f++) {
-    // Flag: 01111110 (LSB first)
-    addBit(0);
-    addBit(1);
-    addBit(1);
-    addBit(1);
-    addBit(1);
-    addBit(1);
-    addBit(1);
-    addBit(0);
+  // Raw byte, LSB first, no bit stuffing (flags).
+  void sendFlag() {
+    for (int i = 0; i < 8; i++) sendBit((AX25_FLAG >> i) & 1);
+    ones = 0;
   }
 
-  int preambleSamples = sampleIndex;
-  Serial.printf("[APRS] Preamble: %d samples\n", preambleSamples);
-
-  // Frame data with bit-stuffing
-  int consecutiveOnes = 0;
-  for (size_t i = 0; i < frameLen; i++) {
-    uint8_t byte = ax25Frame[i];
-    for (int b = 0; b < 8; b++) {
-      int bit = (byte >> b) & 1;
-      addBit(bit);
-
-      // Bit stuffing
-      if (bit == 1) {
-        consecutiveOnes++;
-        if (consecutiveOnes == 5) {
-          addBit(0);  // Insert stuffed 0
-          consecutiveOnes = 0;
+  // Data byte, LSB first, with bit stuffing (a 0 after five consecutive 1s).
+  void sendByte(uint8_t b) {
+    for (int i = 0; i < 8; i++) {
+      int bit = (b >> i) & 1;
+      sendBit(bit);
+      if (bit) {
+        if (++ones == 5) {
+          sendBit(0);
+          ones = 0;
         }
       } else {
-        consecutiveOnes = 0;
+        ones = 0;
       }
     }
   }
 
-  int dataSamples = sampleIndex - preambleSamples;
-  Serial.printf("[APRS] Data: %d samples\n", dataSamples);
-
-  // Postamble flags (no bit stuffing)
-  for (int f = 0; f < POSTAMBLE_FLAGS; f++) {
-    addBit(0);
-    addBit(1);
-    addBit(1);
-    addBit(1);
-    addBit(1);
-    addBit(1);
-    addBit(1);
-    addBit(0);
+  void flush() {
+    if (fill) txWriteBlocking(buf, fill);
+    fill = 0;
   }
 
-  int totalSamples = sampleIndex;
-  uint32_t genTime = millis() - genStart;
-  Serial.printf("[APRS] Generated %d samples in %d ms\n", totalSamples, genTime);
-
-  // Log sample statistics
-  int16_t minSample = 32767, maxSample = -32768;
-  for (int i = 0; i < totalSamples; i++) {
-    if (afskBuffer[i] < minSample) minSample = afskBuffer[i];
-    if (afskBuffer[i] > maxSample) maxSample = afskBuffer[i];
-  }
-  Serial.printf("[APRS] Sample range: %d to %d\n", minSample, maxSample);
-
-  // Get actual CPU frequency - CRITICAL: do not hardcode!
-  uint32_t cpuFreqHz       = ESP.getCpuFreqMHz() * 1000000UL;
-  uint32_t cyclesPerSample = cpuFreqHz / AFSK_SAMPLE_RATE;
-
-  Serial.printf("[APRS] CPU: %d MHz, cycles/sample: %d\n", ESP.getCpuFreqMHz(), cyclesPerSample);
-
-#if USE_SIGMADELTA_OUTPUT
-  // Sigma-delta modulation provides cleaner audio than direct 8-bit DAC
-  // Better frequency response and less quantization noise
-  Serial.println("[APRS] Using sigma-delta output for AFSK");
-
-  sigmadelta_config_t sigmadelta_cfg = {
-    .channel             = SIGMADELTA_CHANNEL_0,
-    .sigmadelta_duty     = 0,
-    .sigmadelta_prescale = SIGMADELTA_PRESCALE,
-    .sigmadelta_gpio     = SIGMADELTA_GPIO,
-  };
-  sigmadelta_config(&sigmadelta_cfg);
-#else
-  // Fallback to direct DAC output
-  Serial.println("[APRS] Using direct DAC output for AFSK");
-  dac_output_enable(DAC_CHANNEL_1);
-#endif
-
-  uint32_t writeStart = millis();
-
-  // Feed watchdog before starting - we'll be in a tight loop
-  esp_task_wdt_reset();
-
-  // Output silence at START - 500ms for radio/receiver to stabilize (TXD)
-  // Increased from 300ms - some radios/receivers need more time to lock
-  Serial.println("[APRS] Outputting 500ms lead-in silence...");
-  int leadInSamples   = (AFSK_SAMPLE_RATE * 500) / 1000;  // 500ms
-  uint32_t startCycle = ESP.getCycleCount();
-  for (int i = 0; i < leadInSamples; i++) {
-#if USE_SIGMADELTA_OUTPUT
-    sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, 0);  // Mid-point = silence
-#else
-    dac_output_voltage(DAC_CHANNEL_1, 128);  // Mid-point = silence
-#endif
-    uint32_t targetCycle = startCycle + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
-    while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0);
+private:
+  // NRZI: a 0 toggles the tone, a 1 keeps it. The phase is continuous across tone changes.
+  void sendBit(int bit) {
+    if (!bit) tone = (tone == AFSK_MARK_HZ) ? AFSK_SPACE_HZ : AFSK_MARK_HZ;
+    bitCount++;
+    // Exact long-term bit timing: bit n ends at sample floor(n * fs / baud).
+    uint32_t end = (uint64_t)bitCount * AUDIO_SAMPLE_RATE / AFSK_BAUD;
+    float inc = (float)tone / AUDIO_SAMPLE_RATE;
+    while (sampleCount < end) {
+      buf[fill++] = (int16_t)(amp * sinf(2.0f * PI * phase));
+      phase += inc;
+      if (phase >= 1.0f) phase -= 1.0f;
+      sampleCount++;
+      if (fill == BUF_SAMPLES) flush();
+    }
   }
 
-  esp_task_wdt_reset();
-  Serial.println("[APRS] Outputting AFSK data...");
+  static const size_t BUF_SAMPLES = 320;
+  int16_t buf[BUF_SAMPLES];
+  size_t fill = 0;
+  float amp = AFSK_AMPLITUDE;
+  float phase = 0;
+  int tone = AFSK_MARK_HZ;
+  uint32_t bitCount = 0, sampleCount = 0;
+  int ones = 0;
+};
 
-  // Output AFSK data
-  uint32_t startMs = millis();
-  startCycle       = ESP.getCycleCount();
-
-  for (int i = 0; i < totalSamples; i++) {
-#if USE_SIGMADELTA_OUTPUT
-    // Convert 16-bit signed to sigma-delta duty (-127 to +127)
-    // Scale down slightly to avoid clipping (use 85% of range like ESP32APRS)
-    int8_t duty = (int8_t)((afskBuffer[i] * 108) >> 15);  // ~85% of 127
-    sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, duty);
-#else
-    // Convert 16-bit signed to 8-bit unsigned (DAC range 0-255)
-    uint8_t dacValue = (uint8_t)((afskBuffer[i] + 32768) >> 8);
-    dac_output_voltage(DAC_CHANNEL_1, dacValue);
-#endif
-
-    // Wait for next sample time using cycle counter
-    uint32_t targetCycle = startCycle + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
-    while ((int32_t)(targetCycle - ESP.getCycleCount()) > 0);
+// CRC-16/X.25 as used by the AX.25 FCS. A frame with its FCS appended yields the residue 0xF0B8.
+inline uint16_t ax25Crc(const uint8_t *data, size_t len) {
+  uint16_t crc = 0xFFFF;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; b++) crc = (crc & 1) ? (crc >> 1) ^ 0x8408 : crc >> 1;
   }
+  return crc;
+}
 
-  // Output silence at END - 300ms tail (increased from 200ms)
-  int tailSamples       = (AFSK_SAMPLE_RATE * 300) / 1000;  // 300ms
-  uint32_t silenceStart = ESP.getCycleCount();
-  for (int i = 0; i < tailSamples; i++) {
-#if USE_SIGMADELTA_OUTPUT
-    sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, 0);
-#else
-    dac_output_voltage(DAC_CHANNEL_1, 128);
-#endif
-    uint32_t silenceTarget = silenceStart + (uint32_t)((uint64_t)(i + 1) * cyclesPerSample);
-    while ((int32_t)(silenceTarget - ESP.getCycleCount()) > 0);
-  }
+inline bool ax25FrameValid(const uint8_t *frame, size_t len) {
+  return len >= AX25_MIN_FRAME && len <= AX25_MAX_FRAME && ax25Crc(frame, len) == 0xF0B8;
+}
 
-  // Feed watchdog after transmission
-  esp_task_wdt_reset();
-
-  uint32_t writeTime = millis() - startMs;
-  Serial.printf("[APRS] Output: %d samples in %d ms (expected %d ms)\n",
-                totalSamples, writeTime, totalSamples * 1000 / AFSK_SAMPLE_RATE);
-
-#if USE_SIGMADELTA_OUTPUT
-  // Set to mid-point and leave configured (less setup overhead next time)
-  sigmadelta_set_duty(SIGMADELTA_CHANNEL_0, 0);
-#else
-  // Disable DAC to avoid interfering with other audio
-  dac_output_disable(DAC_CHANNEL_1);
-#endif
-
-  // Free the buffer
-  free(afskBuffer);
-
-  uint32_t totalTime = millis() - genStart;
-  Serial.printf("[APRS] Complete: %d samples, expected %d ms, total %d ms\n",
-                totalSamples, totalSamples * 1000 / AFSK_SAMPLE_RATE, totalTime);
+/**
+ * Modulate one AX.25 frame (with FCS) into the TX audio path. The caller keys PTT, initializes the
+ * TX output and afterwards waits for txDrain().
+ */
+void transmitAx25Frame(const uint8_t *frame, size_t len, bool radioPreEmphasis) {
+  static AfskModulator mod;
+  mod.begin(radioPreEmphasis ? AFSK_AMPLITUDE_PREEMPH : AFSK_AMPLITUDE);
+  int txdelayFlags = (AFSK_TXDELAY_MS * AFSK_BAUD) / (1000 * 8);
+  for (int i = 0; i < txdelayFlags; i++) mod.sendFlag();
+  for (size_t i = 0; i < len; i++) mod.sendByte(frame[i]);
+  for (int i = 0; i < AFSK_TAIL_FLAGS; i++) mod.sendFlag();
+  mod.flush();
 }

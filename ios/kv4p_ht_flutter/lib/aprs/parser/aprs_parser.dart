@@ -201,6 +201,17 @@ class AprsParser {
     }
   }
 
+  /// Compressed positions start with the symbol table id: '/', '\\',
+  /// an overlay A-Z or a-j (APRS 1.0.1 chapter 9). Uncompressed ones start
+  /// with a latitude digit.
+  static bool _isCompressedSymbolTable(String c) {
+    final code = c.codeUnitAt(0);
+    return c == '/' ||
+        c == '\\' ||
+        (code >= 0x41 && code <= 0x5A) ||
+        (code >= 0x61 && code <= 0x6A);
+  }
+
   static bool _isInvalidDti(String dti) {
     final code = dti.codeUnitAt(0);
     // Invalid: A-S, U-Z, 0-9
@@ -244,9 +255,7 @@ class AprsParser {
     }
 
     // Check if compressed (next char is symbol table)
-    final nextChar = body[1];
-    final isCompressed = nextChar == '/' || nextChar == '\\' ||
-        (nextChar.codeUnitAt(0) >= 0x41 && nextChar.codeUnitAt(0) <= 0x5A);
+    final isCompressed = _isCompressedSymbolTable(body[1]);
 
     if (isCompressed && body.length >= 14) {
       // Compressed: /YYYYXXXX$csT (13 chars after DTI)
@@ -284,20 +293,18 @@ class AprsParser {
   ) {
     final dti = body[0];
 
-    // Timestamp is 7 chars after DTI
-    if (body.length < 8) {
+    // Timestamp is 7 chars after DTI (DDHHMMz, DDHHMM/ or HHMMSSh)
+    if (body.length < 9) {
       return _fault(source, dest, digis, body, 'Timestamp too short');
     }
 
-    // Skip timestamp, parse position
-    final posBody = body.substring(7);
+    // Skip DTI + timestamp, parse position
+    final posBody = body.substring(8);
     Position? position;
     String? comment;
 
     if (posBody.isNotEmpty) {
-      final nextChar = posBody[0];
-      final isCompressed = nextChar == '/' || nextChar == '\\' ||
-          (nextChar.codeUnitAt(0) >= 0x41 && nextChar.codeUnitAt(0) <= 0x5A);
+      final isCompressed = _isCompressedSymbolTable(posBody[0]);
 
       if (isCompressed && posBody.length >= 13) {
         position = Position.fromCompressed(posBody, 0);

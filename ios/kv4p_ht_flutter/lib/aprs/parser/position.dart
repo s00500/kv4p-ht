@@ -164,18 +164,20 @@ class Position {
     final frac = minFrac % 100;
 
     final String ambiguousFrac;
+    // APRS 1.0.1 ch. 8: level 1 blanks the last digit (1/10 minute),
+    // level 4 blanks all minute digits (1 degree)
     switch (ambiguity) {
       case 1:
-        ambiguousFrac = '  .  ';
+        ambiguousFrac = '${min.toString().padLeft(2, '0')}.${frac ~/ 10} ';
         break;
       case 2:
-        ambiguousFrac = '${min ~/ 10} .  ';
-        break;
-      case 3:
         ambiguousFrac = '${min.toString().padLeft(2, '0')}.  ';
         break;
+      case 3:
+        ambiguousFrac = '${min ~/ 10} .  ';
+        break;
       case 4:
-        ambiguousFrac = '${min.toString().padLeft(2, '0')}.${frac ~/ 10} ';
+        ambiguousFrac = '  .  ';
         break;
       default:
         ambiguousFrac = '${min.toString().padLeft(2, '0')}.${frac.toString().padLeft(2, '0')}';
@@ -195,18 +197,20 @@ class Position {
     final frac = minFrac % 100;
 
     final String ambiguousFrac;
+    // APRS 1.0.1 ch. 8: level 1 blanks the last digit (1/10 minute),
+    // level 4 blanks all minute digits (1 degree)
     switch (ambiguity) {
       case 1:
-        ambiguousFrac = '  .  ';
+        ambiguousFrac = '${min.toString().padLeft(2, '0')}.${frac ~/ 10} ';
         break;
       case 2:
-        ambiguousFrac = '${min ~/ 10} .  ';
-        break;
-      case 3:
         ambiguousFrac = '${min.toString().padLeft(2, '0')}.  ';
         break;
+      case 3:
+        ambiguousFrac = '${min ~/ 10} .  ';
+        break;
       case 4:
-        ambiguousFrac = '${min.toString().padLeft(2, '0')}.${frac ~/ 10} ';
+        ambiguousFrac = '  .  ';
         break;
       default:
         ambiguousFrac = '${min.toString().padLeft(2, '0')}.${frac.toString().padLeft(2, '0')}';

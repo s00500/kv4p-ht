@@ -40,7 +40,11 @@ class RadioService {
 
   // Handshake state
   Completer<FirmwareVersion?>? _versionCompleter;
+  Completer<void>? _helloCompleter;
   bool _receivedHello = false;
+
+  // APRS transmissions awaiting COMMAND_APRS_TX_DONE (the firmware handles one at a time)
+  Completer<bool>? _aprsTxDone;
 
   RadioService(this._bleManager) {
     _frameParser = FrameParser(onCommand: _handleCommand);
@@ -92,13 +96,15 @@ class RadioService {
     }
 
     _isHighPower = isHighPower;
-    _receivedHello = false;
     _versionCompleter = Completer<FirmwareVersion?>();
 
-    // Wait for HELLO (ESP32 sends this on connect)
-    // Timeout after 2 seconds if no HELLO
-    if (_kDebugLogging) print('[RADIO] Waiting 2s for HELLO...');
-    await Future.delayed(const Duration(seconds: 2));
+    // The ESP32 (firmware 18+) sends HELLO as soon as we subscribe to its notifications, which usually
+    // happens before initialize() is called. Older firmware sent it on connect, before the subscription,
+    // so it could be missed: wait at most 2 s, then continue anyway.
+    if (!_receivedHello) {
+      _helloCompleter = Completer<void>();
+      await _helloCompleter!.future.timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
 
     if (_kDebugLogging) print('[RADIO] receivedHello: $_receivedHello');
     if (!_receivedHello) {
@@ -179,16 +185,21 @@ class RadioService {
     await _sender.sendTxAudio(opusData);
   }
 
-  /// Send APRS packet (AX.25 frame with CRC)
-  /// ESP32 will generate AFSK audio and transmit
-  /// This handles PTT automatically - no need to call startPtt/stopPtt
-  Future<void> sendAprsPacket(Uint8List ax25Frame) async {
+  /// Send an APRS packet (AX.25 frame with CRC). The ESP32 keys PTT, generates the AFSK and unkeys.
+  ///
+  /// Completes when the firmware reports the transmission finished (true) or rejected it (false, e.g.
+  /// bad FCS). Firmware older than 18 does not report completion; then this completes after [timeout]
+  /// with true, as before. Throws if voice PTT is active.
+  Future<bool> sendAprsPacket(Uint8List ax25Frame,
+      {Duration timeout = const Duration(seconds: 6)}) async {
     if (_mode != RadioMode.rx && _mode != RadioMode.stopped) {
-      print('[RADIO] Cannot send APRS: already transmitting');
-      return;
+      throw StateError('Cannot send APRS while transmitting voice');
     }
-    print('[RADIO] Sending APRS packet: ${ax25Frame.length} bytes');
+    final done = Completer<bool>();
+    _aprsTxDone = done;
     await _sender.sendAprsPacket(ax25Frame);
+    final legacy = (_firmwareVersion?.version ?? 0) < 18;
+    return done.future.timeout(timeout, onTimeout: () => legacy);
   }
 
   /// Set high/low power
@@ -272,6 +283,14 @@ class RadioService {
       case ReceiveCommand.hello:
         if (_kDebugLogging) print('[RADIO] HELLO received!');
         _receivedHello = true;
+        _helloCompleter?.complete();
+        _helloCompleter = null;
+        break;
+
+      case ReceiveCommand.aprsTxDone:
+        final ok = params.isNotEmpty && params[0] == 1;
+        if (_aprsTxDone != null && !_aprsTxDone!.isCompleted) _aprsTxDone!.complete(ok);
+        _aprsTxDone = null;
         break;
 
       case ReceiveCommand.version:
@@ -322,6 +341,9 @@ class RadioService {
 
   void _onDisconnected() {
     _frameParser.reset();
+    _receivedHello = false;
+    if (_aprsTxDone != null && !_aprsTxDone!.isCompleted) _aprsTxDone!.complete(false);
+    _aprsTxDone = null;
     _setMode(RadioMode.stopped);
     _firmwareVersion = null;
     _versionController.add(null);

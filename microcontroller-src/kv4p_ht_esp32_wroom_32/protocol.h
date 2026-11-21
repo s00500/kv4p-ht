@@ -40,6 +40,9 @@ enum RcvCommand {
   COMMAND_HOST_HL        = 0x08, // [COMMAND_HOST_HL(Hl)]
   COMMAND_HOST_RSSI      = 0x09, // [COMMAND_HOST_RSSI(ON)]
   COMMAND_HOST_APRS      = 0x0A, // [COMMAND_HOST_APRS(uint8_t[])] - AX.25 frame with CRC, ESP32 generates AFSK
+  COMMAND_HOST_DEBUG_CAPTURE = 0x70, // [COMMAND_HOST_DEBUG_CAPTURE(uint16_t samples)] - debug builds only
+  COMMAND_HOST_DEBUG_ADC     = 0x71, // [COMMAND_HOST_DEBUG_ADC(uint32_t rate, uint8_t apll)] - debug builds only
+  COMMAND_HOST_DEBUG_OPUS    = 0x72, // [COMMAND_HOST_DEBUG_OPUS(uint32_t bitrate, uint8_t complexity)] - debug builds only
 };
 
 // Outgoing commands (ESP32 -> Android)
@@ -56,7 +59,9 @@ enum SndCommand {
   COMMAND_HELLO          = 0x06, // [COMMAND_HELLO()]
   COMMAND_RX_AUDIO       = 0x07, // [COMMAND_RX_AUDIO(int8_t[])]
   COMMAND_VERSION        = 0x08, // [COMMAND_VERSION(Version)]
-  COMMAND_WINDOW_UPDATE  = 0x09,
+  COMMAND_WINDOW_UPDATE  = 0x09, // [COMMAND_WINDOW_UPDATE(WindowUpdate)]
+  COMMAND_APRS_TX_DONE   = 0x0A, // [COMMAND_APRS_TX_DONE(uint8_t ok)] - sent when a COMMAND_HOST_APRS transmission finished
+  COMMAND_DEBUG_RAW_ADC  = 0x70, // [COMMAND_DEBUG_RAW_ADC(uint32_t offset, int16_t[])] - debug builds only
 };
 
 // COMMAND_VERSION parameters
@@ -200,72 +205,96 @@ void inline sendAudio(const uint8_t *data, size_t len) {
   __sendCmdToHost(COMMAND_RX_AUDIO, data, len);
 }
 
-void inline sendWindowAck(size_t size) {
-  WindowUpdate params = {
-    .size = size,
-  };
-  __sendCmdToHost(COMMAND_WINDOW_UPDATE, (uint8_t*) &params, sizeof(params));
+void inline sendAprsTxDone(bool ok) {
+  uint8_t v = ok ? 1 : 0;
+  __sendCmdToHost(COMMAND_APRS_TX_DONE, &v, 1);
 }
 
-typedef void (*CommandCallback)(RcvCommand command, uint8_t *params, size_t param_len);
+class FrameParser;
+typedef void (*CommandCallback)(FrameParser &source, RcvCommand command, uint8_t *params, size_t param_len);
 
+/**
+ * Incremental parser for host->ESP32 frames on one transport. Each transport has its own parser so
+ * that interleaved bytes from USB and BLE can never corrupt each other's frames.
+ */
 class FrameParser {
 public:
-  FrameParser(CommandCallback callback)
-    : _callback(callback), _matchedDelimiterTokens(0),
-      _command(COMMAND_RCV_UNKNOWN), _commandParamLen(0), _paramIndex(0) {}
+  FrameParser(Transport *transport, CommandCallback callback)
+    : transport(transport), _callback(callback) {}
 
+  Transport *const transport;
+
+  // Processes at most one complete frame per call so other loop work is not starved.
   void loop() {
-    if (activeTransport == nullptr) return;
-    while (activeTransport->available() > 0) {
-      uint8_t b = activeTransport->read();
-      if (processByte(b)) {
-        return;
-      }
+    while (transport->available() > 0) {
+      int b = transport->read();
+      if (b < 0) return;
+      if (processByte((uint8_t)b)) return;
     }
   }
+
+  // Window ack for the frame just handled, sent back on the transport it came from.
+  void sendWindowAck(size_t size) {
+    WindowUpdate params = {.size = size};
+    uint8_t buf[DELIMITER_LENGTH + 1 + 2 + sizeof(params)];
+    memcpy(buf, COMMAND_DELIMITER, DELIMITER_LENGTH);
+    buf[DELIMITER_LENGTH] = COMMAND_WINDOW_UPDATE;
+    uint16_t len = sizeof(params);
+    memcpy(buf + DELIMITER_LENGTH + 1, &len, 2);
+    memcpy(buf + DELIMITER_LENGTH + 3, &params, sizeof(params));
+    if (transport->isConnected()) transport->write(buf, sizeof(buf));
+  }
+
 private:
   CommandCallback _callback;
-  uint8_t _matchedDelimiterTokens;
-  RcvCommand _command;
-  size_t _commandParamLen; 
+  uint8_t _matchedDelimiterTokens = 0;
+  RcvCommand _command = COMMAND_RCV_UNKNOWN;
+  size_t _commandParamLen = 0;
   uint8_t _commandParams[PROTO_MTU];
-  size_t _paramIndex;
+  size_t _paramIndex = 0;
 
   inline bool processByte(uint8_t b) {
     if (_matchedDelimiterTokens < DELIMITER_LENGTH) {
-      _matchedDelimiterTokens = (b == COMMAND_DELIMITER[_matchedDelimiterTokens]) ? _matchedDelimiterTokens + 1 : 0;
+      if (b == COMMAND_DELIMITER[_matchedDelimiterTokens]) {
+        _matchedDelimiterTokens++;
+      } else {
+        _matchedDelimiterTokens = (b == COMMAND_DELIMITER[0]) ? 1 : 0;
+      }
     } else if (_matchedDelimiterTokens == DELIMITER_LENGTH) {
       _command = (RcvCommand)b;
       _matchedDelimiterTokens++;
     } else if (_matchedDelimiterTokens == DELIMITER_LENGTH + 1) {
       _commandParamLen = b;
       _matchedDelimiterTokens++;
-    } else if (_matchedDelimiterTokens == DELIMITER_LENGTH + 2) {  
+    } else if (_matchedDelimiterTokens == DELIMITER_LENGTH + 2) {
       _commandParamLen |= (b << 8);
       _paramIndex = 0;
       _matchedDelimiterTokens++;
-      if (_commandParamLen == 0) {
-        _callback(_command, _commandParams, 0);
-        sendWindowAck(DELIMITER_LENGTH + 1 + 2);
-        resetParser();
-        return true;
-      }
       if (_commandParamLen > PROTO_MTU) {
         resetParser();
+        return false;
+      }
+      if (_commandParamLen == 0) {
+        dispatch();
+        return true;
       }
     } else {
-      if (_paramIndex < _commandParamLen) {
-        _commandParams[_paramIndex++] = b;
-      }
+      _commandParams[_paramIndex++] = b;
       if (_paramIndex == _commandParamLen) {
-        _callback(_command, _commandParams, _commandParamLen);
-        sendWindowAck(DELIMITER_LENGTH + 1 + 2 + _commandParamLen);
-        resetParser();
+        dispatch();
         return true;
       }
     }
     return false;
+  }
+
+  void dispatch() {
+    size_t frameLen = DELIMITER_LENGTH + 1 + 2 + _commandParamLen;
+    RcvCommand cmd = _command;
+    size_t len = _commandParamLen;
+    resetParser();
+    _callback(*this, cmd, _commandParams, len);
+    sendWindowAck(frameLen);
   }
 
   void resetParser() {
@@ -274,15 +303,3 @@ private:
     _commandParamLen = 0;
   }
 };
-
-// Forward declaration of handleCommands function
-// This function processes incoming commands, taking a command type, parameters, and their length.
-void handleCommands(RcvCommand command, uint8_t *params, size_t param_len);
-
-// Create an instance of FrameParser and associate it with the handleCommands function
-// The FrameParser uses the activeTransport pointer and the handleCommands function for processing commands.
-FrameParser parser(&handleCommands);
-
-void inline protocolLoop() {
-  parser.loop();
-}

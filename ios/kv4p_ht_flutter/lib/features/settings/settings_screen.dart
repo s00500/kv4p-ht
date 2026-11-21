@@ -60,7 +60,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _squelch = int.tryParse(squelchStr ?? '') ?? RadioConstants.defaultSquelch;
       _bandwidth = int.tryParse(bandwidthStr ?? '') ?? RadioConstants.wideBandwidth;
       _isHighPower = highPowerStr != 'false';
-      _preEmphasis = preEmphasisStr == 'true';
+      _preEmphasis = preEmphasisStr != 'false'; // default on: standard FM pre-/de-emphasis
       _highPass = highPassStr == 'true';
       _lowPass = lowPassStr == 'true';
     });

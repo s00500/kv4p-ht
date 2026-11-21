@@ -36,10 +36,12 @@ class FirmwareVersion {
   });
 
   factory FirmwareVersion.fromBytes(List<int> bytes) {
-    // Version struct: ver(2) + radioStatus(1) + windowSize(4) + rfModuleType(4) + features(1) = 12 bytes
-    // We only parse the first 9 bytes
-    if (bytes.length < 9) {
-      throw ArgumentError('VERSION response must be at least 9 bytes, got ${bytes.length}');
+    // Packed struct from protocol.h: ver(2) + radioStatus(1) + windowSize(4) +
+    // rfModuleType(4, a C enum) + features(1) = 12 bytes, little-endian.
+    // (features used to be read from byte 8, which is part of rfModuleType,
+    // so High/Low power and physical PTT were never detected.)
+    if (bytes.length < 12) {
+      throw ArgumentError('VERSION response must be 12 bytes, got ${bytes.length}');
     }
 
     // Parse little-endian values
@@ -49,8 +51,9 @@ class FirmwareVersion {
         (bytes[4] << 8) |
         (bytes[5] << 16) |
         (bytes[6] << 24);
-    final rfModuleType = RfModuleType.fromValue(bytes[7]);
-    final features = bytes[8];
+    final rfModuleType = RfModuleType.fromValue(
+        bytes[7] | (bytes[8] << 8) | (bytes[9] << 16) | (bytes[10] << 24));
+    final features = bytes[11];
 
     return FirmwareVersion(
       version: version,

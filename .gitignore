@@ -10,3 +10,6 @@ backups/
 
 .DS_Store
 .vscode
+.scratchpad/
+.playwright-mcp/
+__pycache__/

@@ -129,6 +129,10 @@ class Ax25Packet {
 
   /// Encode a callsign into 7 bytes
   static void _encodeCallsign(Uint8List bytes, int offset, String call, bool isLast) {
+    // A trailing '*' marks a digipeater that has repeated the frame (H-bit)
+    final hasBeenRepeated = call.endsWith('*');
+    if (hasBeenRepeated) call = call.substring(0, call.length - 1);
+
     // Parse callsign and SSID
     String baseCall = call;
     int ssid = 0;
@@ -155,8 +159,12 @@ class Ax25Packet {
       bytes[offset + i] = (c << 1) & 0xFF;
     }
 
-    // SSID byte: (ssid << 1) | 0x60 | (last ? 0x01 : 0x00)
-    bytes[offset + 6] = ((ssid << 1) | 0x60 | (isLast ? 0x01 : 0x00)) & 0xFF;
+    // SSID byte: H/C-bit | 0x60 | (ssid << 1) | (last ? 0x01 : 0x00)
+    bytes[offset + 6] = ((hasBeenRepeated ? 0x80 : 0x00) |
+            (ssid << 1) |
+            0x60 |
+            (isLast ? 0x01 : 0x00)) &
+        0xFF;
   }
 
   /// Parse a callsign from 7 bytes

@@ -11,7 +11,6 @@ typedef PacketHandler = void Function(Uint8List packet);
 ///
 /// Uses correlation-based detection with FIR filtering
 class AfskDemodulator {
-  final int _sampleRate;
   final int _emphasis; // 0 or 6 dB de-emphasis
   final PacketHandler? onPacket;
 
@@ -71,20 +70,23 @@ class AfskDemodulator {
 
   /// Create demodulator with given parameters
   /// [emphasis] should be 0 or 6 for de-emphasis in dB
+  /// [tdFilter] / [cdFilter] override the default filter coefficients
   AfskDemodulator({
     int sampleRate = AfskConstants.sampleRate,
     int emphasis = 6,
     this.onPacket,
-  })  : _sampleRate = sampleRate,
-        _emphasis = emphasis,
+    List<double>? tdFilter,
+    List<double>? cdFilter,
+  })  : _emphasis = emphasis,
         _phaseIncMark = 2.0 * pi * AfskConstants.markFreq / sampleRate,
         _phaseIncSpace = 2.0 * pi * AfskConstants.spaceFreq / sampleRate,
         _samplesPerBit = sampleRate / AfskConstants.baudRate,
         _samplesPerBitInt = (sampleRate / AfskConstants.baudRate).floor(),
-        _tdFilter = emphasis == 6
-            ? AfskFilters.defaultTimeDomainFilter6dB
-            : AfskFilters.defaultTimeDomainFilter0dB,
-        _cdFilter = AfskFilters.defaultCorrDiffFilter {
+        _tdFilter = tdFilter ??
+            (emphasis == 6
+                ? AfskFilters.defaultTimeDomainFilter6dB
+                : AfskFilters.defaultTimeDomainFilter0dB),
+        _cdFilter = cdFilter ?? AfskFilters.defaultCorrDiffFilter {
     // Initialize circular buffers
     _u1 = Float32List(_tdFilter.length);
     _x = Float32List(_tdFilter.length);

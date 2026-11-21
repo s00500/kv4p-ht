@@ -6,7 +6,17 @@ The KV4P-HT protocol defines the communication interface between the microcontro
 
 ## Protocol Version
 
-* **Current Version:** 2.2
+* **Current Version:** 2.3 (firmware 18)
+* **Changelog:**
+  * Transports: USB serial (Android) and BLE (iOS) work side by side. The host that last sent a valid frame
+    (or, on BLE, subscribed to notifications) is the active one. On BLE, `COMMAND_HELLO` is sent when the
+    client subscribes to the TX characteristic.
+  * Added `COMMAND_HOST_APRS` (0x0A) and its completion report `COMMAND_APRS_TX_DONE` (0x0A, ESP32 → host).
+  * Audio is 16 kHz Opus. RX frames are 20 ms at 24 kbps; TX accepts any Opus frame length up to 120 ms.
+  * `COMMAND_HOST_PTT_UP` no longer unkeys immediately: queued TX audio is played out first (see TX audio).
+  * Debug builds only: `0x70`–`0x72` host commands and `0x70` raw ADC report (hardware test tooling).
+
+* 2.2
 * **Changelog:**
   * Incoming command set now includes COMMAND_HOST_HL (0x08) and COMMAND_HOST_RSSI (0x09).
   * COMMAND_HOST_CONFIG params are bool isHigh (not radioType).
@@ -45,6 +55,7 @@ Each message consists of the following fields:
 | `0x07`       | `COMMAND_HOST_TX_AUDIO` | Receive Tx OPUS audio data (payload required, flow-controlled) |
 | `0x08`       | `COMMAND_HOST_HL`       | Set High/Low state (parameters required)                       |
 | `0x09`       | `COMMAND_HOST_RSSI`     | Enable/disable RSSI reports (parameters required)              |
+| `0x0A`       | `COMMAND_HOST_APRS`     | Transmit one AX.25 frame (with FCS) as 1200 baud AFSK          |
 
 ## Outgoing Commands (ESP32 → Android)
 
@@ -62,6 +73,7 @@ Each message consists of the following fields:
 | `0x07`       | `COMMAND_RX_AUDIO`      | Sends Rx OPUS audio data (payload required) |
 | `0x08`       | `COMMAND_VERSION`       | Sends firmware version information          |
 | `0x09`       | `COMMAND_WINDOW_UPDATE` | Updates available receive window            |
+| `0x0A`       | `COMMAND_APRS_TX_DONE`  | APRS transmission finished (1) or rejected (0) |
 
 ## Command Parameters
 
@@ -153,6 +165,25 @@ struct window_update {
 } __attribute__((__packed__));
 typedef struct window_update WindowUpdate;
 ```
+
+### `COMMAND_HOST_APRS` Parameters
+
+The complete AX.25 UI frame including the 2-byte FCS (CRC-16/X.25, low byte first), 18–400 bytes. The
+ESP32 checks the FCS, keys PTT, sends 1.25 s of flags (the SA818 mutes TX audio for 0.55–0.9 s after
+PTT), the bit-stuffed NRZI frame and 6 closing flags, waits for playout plus a 120 ms tail, unkeys and
+replies with `COMMAND_APRS_TX_DONE(1)`. A frame with a bad length or FCS, or one sent while voice PTT is
+held, is answered with `COMMAND_APRS_TX_DONE(0)` and not transmitted. The AFSK level is lower while the
+SA818's pre-emphasis filter (`FILTER_PRE`) is on.
+
+## TX audio
+
+* Opus packets are queued (up to 1.2 s). Playout starts 950 ms after PTT, when the SA818 passes audio,
+  so nothing the host sends right after `COMMAND_HOST_PTT_DOWN` is lost.
+* After `COMMAND_HOST_PTT_UP` the queue is played out, then the carrier stays up 120 ms (the SA818 delays
+  audio internally) before unkeying. A new `COMMAND_HOST_PTT_DOWN` during that time continues the
+  transmission.
+* Gaps in delivery are concealed (Opus PLC, then silence). Peaks are limited to -23.5 dBFS, just under
+  the level where the SA818's mic input clips (about 2.9 kHz deviation in wide mode).
 
 ## Flow Control
 

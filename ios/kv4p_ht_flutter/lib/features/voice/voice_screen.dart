@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:kv4p_ht/protocol/radio_setup.dart';
 import 'package:kv4p_ht/audio/audio_service.dart';
 import 'package:kv4p_ht/aprs/services/aprs_service.dart';
 import 'package:kv4p_ht/core/constants/radio_constants.dart';
@@ -62,7 +63,10 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   Future<void> _initAudio() async {
     await _audioService.initialize();
 
-    // Subscribe to RX audio from radio
+    // Subscribe to RX audio from radio. Cancel earlier subscriptions first: _initAudio also runs after a
+    // reconnect, and a second subscription fed every frame into the player twice.
+    await _audioSubscription?.cancel();
+    await _statsSubscription?.cancel();
     final radioService = ref.read(radioServiceProvider);
     _audioSubscription = radioService.rxAudioStream.listen((opusData) {
       _audioService.playOpusAudio(opusData);
@@ -307,9 +311,8 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
         if (status == BleConnectionStatus.connected) {
           // Re-initialize radio
           final radioService = ref.read(radioServiceProvider);
-          final version = await radioService.initialize(isHighPower: true);
+          final version = await initializeRadio(ref.read(databaseProvider), radioService);
           if (version != null) {
-            await radioService.enableSMeter(true);
             // Resync frequency/group settings to radio
             await radioService.resyncToRadio();
             // Re-initialize audio
