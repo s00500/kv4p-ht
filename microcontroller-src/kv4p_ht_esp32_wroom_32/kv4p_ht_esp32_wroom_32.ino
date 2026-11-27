@@ -31,11 +31,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "rxAudio.h"
 #include "txAudio.h"
 #include "afsk_modulator.h"
+#include "m17_tx.h"
 #include "buttons.h"
 #include "utils.h"
 #include "board.h"
 
-const uint16_t FIRMWARE_VER = 18;  // 18: USB+BLE coexistence, TX jitter buffer/limiter, AFSK via I2S, APRS_TX_DONE
+const uint16_t FIRMWARE_VER = 19;  // 18: USB+BLE coexistence, TX jitter buffer/limiter, AFSK via I2S, APRS_TX_DONE
+                                   // 19: M17 voice TX (M17_START/VOICE/END, M17_TX_DONE)
 
 const uint32_t RSSI_REPORT_INTERVAL_MS = 100;
 const int SA818_RETRIES = 3;
@@ -238,6 +240,7 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
       setMode(MODE_STOPPED);
       break;
     case COMMAND_HOST_PTT_DOWN:
+      if (m17TxActive()) break;  // M17 keys and unkeys by itself
       if (mode == MODE_TX) {
         txCancelRelease();  // re-keyed while the previous transmission was still playing out
       } else {
@@ -245,12 +248,13 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
       }
       break;
     case COMMAND_HOST_PTT_UP:
+      if (m17TxActive()) break;
       if (mode == MODE_TX) {
         txRequestRelease();  // unkeys after the queued audio has been played (see txAudioLoop)
       }
       break;
     case COMMAND_HOST_TX_AUDIO:
-      if (mode == MODE_TX) {
+      if (mode == MODE_TX && !m17TxActive()) {
         processTxAudio(params, param_len);
       }
       break;
@@ -274,7 +278,30 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
       // Complete AX.25 frame with FCS; the ESP32 generates the AFSK and handles PTT.
       transmitAprs(params, param_len);
       break;
+    case COMMAND_HOST_M17_START: {
+      M17Start start;
+      if (param_len != sizeof(M17Start)) {
+        sendM17TxDone(false, 0, 0, 0);
+        break;
+      }
+      memcpy(&start, params, sizeof(M17Start));
+      if (!m17TxStart(start)) sendM17TxDone(false, 0, 0, 0);
+      break;
+    }
+    case COMMAND_HOST_M17_VOICE:
+      m17TxVoice(params, param_len);
+      break;
+    case COMMAND_HOST_M17_END:
+      m17TxEnd();
+      break;
 #ifndef RELEASE
+    case COMMAND_HOST_DEBUG_M17:
+      if (param_len == sizeof(float)) {
+        memcpy(&m17OuterDevHz, params, sizeof(float));
+        m17OuterDevHz = constrain(m17OuterDevHz, 200.0f, 3000.0f);
+        _LOGI("M17 outer deviation %.0f Hz", m17OuterDevHz);
+      }
+      break;
     case COMMAND_HOST_DEBUG_CAPTURE:
       if (param_len == 2) {
         uint16_t n;
@@ -380,6 +407,7 @@ void loop() {
   bleParser.loop();
   rxAudioLoop();
   txAudioLoop();
+  m17TxLoop();
   rssiLoop();
   statsLoop();
   esp_task_wdt_reset();

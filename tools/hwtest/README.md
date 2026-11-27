@@ -53,6 +53,8 @@ Results on firmware 18 (both transports):
 | `tx_noise.py` | Residual hum/noise on air while sending silence |
 | `aprs_tx_test.py` | Radio APRS TX decoded by direwolf |
 | `aprs_rx_test.py` | APRS from the HackRF through the radio's RX chain, decoded by direwolf |
+| `m17_tx_test.py` | M17 voice TX (`[ble|usb] [--seconds S] [--dev HZ,HZ]`): known payloads -> radio -> HackRF -> `m17.py` receiver; checks LSF CRC/callsigns, every payload, LICH, EOS/EoT, deviation, pre-FEC BER. `--selftest` checks the decoder alone |
+| `m17.py` | M17 stream receiver written from the spec (RRC matched filter, sync, Viterbi, Golay, CRC), independent of the firmware's libm17 |
 | `audio_quality.py` | Real speech both ways (TTS or `--file`), scored vs the original: PESQ nb/wb, STOI, pause noise, response; WAVs to `.scratchpad/audio_quality/` |
 | `adc_sweep.py`, `opus_sweep.py` | Debug-build only: ADC rate/APLL and Opus bitrate/complexity sweeps |
 

@@ -40,9 +40,13 @@ enum RcvCommand {
   COMMAND_HOST_HL        = 0x08, // [COMMAND_HOST_HL(Hl)]
   COMMAND_HOST_RSSI      = 0x09, // [COMMAND_HOST_RSSI(ON)]
   COMMAND_HOST_APRS      = 0x0A, // [COMMAND_HOST_APRS(uint8_t[])] - AX.25 frame with CRC, ESP32 generates AFSK
+  COMMAND_HOST_M17_START = 0x0B, // [COMMAND_HOST_M17_START(M17Start)] - keys up and starts an M17 voice stream
+  COMMAND_HOST_M17_VOICE = 0x0C, // [COMMAND_HOST_M17_VOICE(uint8_t[16 * n])] - n stream payloads (40 ms Codec2 3200 each)
+  COMMAND_HOST_M17_END   = 0x0D, // [COMMAND_HOST_M17_END()] - send queued payloads, end of stream, unkey
   COMMAND_HOST_DEBUG_CAPTURE = 0x70, // [COMMAND_HOST_DEBUG_CAPTURE(uint16_t samples)] - debug builds only
   COMMAND_HOST_DEBUG_ADC     = 0x71, // [COMMAND_HOST_DEBUG_ADC(uint32_t rate, uint8_t apll)] - debug builds only
   COMMAND_HOST_DEBUG_OPUS    = 0x72, // [COMMAND_HOST_DEBUG_OPUS(uint32_t bitrate, uint8_t complexity)] - debug builds only
+  COMMAND_HOST_DEBUG_M17     = 0x73, // [COMMAND_HOST_DEBUG_M17(float outerDeviationHz)] - debug builds only
 };
 
 // Outgoing commands (ESP32 -> Android)
@@ -61,6 +65,7 @@ enum SndCommand {
   COMMAND_VERSION        = 0x08, // [COMMAND_VERSION(Version)]
   COMMAND_WINDOW_UPDATE  = 0x09, // [COMMAND_WINDOW_UPDATE(WindowUpdate)]
   COMMAND_APRS_TX_DONE   = 0x0A, // [COMMAND_APRS_TX_DONE(uint8_t ok)] - sent when a COMMAND_HOST_APRS transmission finished
+  COMMAND_M17_TX_DONE    = 0x0B, // [COMMAND_M17_TX_DONE(M17TxDone)] - M17 stream finished (or was rejected)
   COMMAND_DEBUG_RAW_ADC  = 0x70, // [COMMAND_DEBUG_RAW_ADC(uint32_t offset, int16_t[])] - debug builds only
 };
 
@@ -126,6 +131,26 @@ struct [[gnu::packed]] RSSIState {
   bool on; // true if RSSI is enabled
 };
 REQUIRE_TRIVIALLY_COPYABLE(RSSIState);
+
+// COMMAND_HOST_M17_START parameters. Callsigns are NUL-padded ASCII, up to 9 characters of the M17
+// alphabet (A-Z 0-9 - / . and space); dst "@ALL" is the broadcast address.
+struct [[gnu::packed]] M17Start {
+  char    src[10];
+  char    dst[10];
+  uint8_t can;  // channel access number, 0..15
+};
+REQUIRE_TRIVIALLY_COPYABLE(M17Start);
+
+#define M17_PAYLOAD_BYTES 16  // one stream frame: 2 x 8 bytes of Codec2 3200 (40 ms)
+
+// COMMAND_M17_TX_DONE parameters
+struct [[gnu::packed]] M17TxDone {
+  uint8_t  ok;         // 0: rejected (bad parameters, or busy transmitting)
+  uint16_t frames;     // stream frames sent
+  uint16_t underruns;  // frames filled with silence because the host was late
+  uint16_t dropped;    // payloads dropped because the queue was full
+};
+REQUIRE_TRIVIALLY_COPYABLE(M17TxDone);
 
 /**
  * Send a command with params via active transport
@@ -208,6 +233,11 @@ void inline sendAudio(const uint8_t *data, size_t len) {
 void inline sendAprsTxDone(bool ok) {
   uint8_t v = ok ? 1 : 0;
   __sendCmdToHost(COMMAND_APRS_TX_DONE, &v, 1);
+}
+
+void inline sendM17TxDone(bool ok, uint16_t frames, uint16_t underruns, uint16_t dropped) {
+  M17TxDone params = {.ok = (uint8_t)(ok ? 1 : 0), .frames = frames, .underruns = underruns, .dropped = dropped};
+  __sendCmdToHost(COMMAND_M17_TX_DONE, (uint8_t *)&params, sizeof(params));
 }
 
 class FrameParser;

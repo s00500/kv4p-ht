@@ -64,6 +64,8 @@ uint32_t txStartTime = 0;
 const uint16_t RUNAWAY_TX_SEC = 200;
 
 bool txStreamConfigured = false;
+// Another generator (M17) owns the TX output while keyed; the Opus voice playout stays out of the way.
+bool txExternalSource = false;
 
 // Between transmissions GPIO25 is held at mid-rail by DAC1, the same DC level as idle PDM output. The
 // audio path to the SA818 is AC-coupled; if the pin floats instead, its coupling capacitor has to charge
@@ -291,7 +293,7 @@ void processTxAudio(const uint8_t *opusData, size_t opusLen) {
 }
 
 void txAudioLoop() {
-  if (mode != MODE_TX) return;
+  if (mode != MODE_TX || txExternalSource) return;
   if ((millis() - txStartTime) > RUNAWAY_TX_SEC * 1000UL) {  // runaway tx
     setMode(MODE_RX);
     return;

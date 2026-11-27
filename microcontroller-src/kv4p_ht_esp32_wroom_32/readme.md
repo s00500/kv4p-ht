@@ -6,7 +6,13 @@ The KV4P-HT protocol defines the communication interface between the microcontro
 
 ## Protocol Version
 
-* **Current Version:** 2.3 (firmware 18)
+* **Current Version:** 2.4 (firmware 19)
+* **Changelog:**
+  * Added M17 voice TX: `COMMAND_HOST_M17_START` (0x0B), `COMMAND_HOST_M17_VOICE` (0x0C),
+    `COMMAND_HOST_M17_END` (0x0D) and the report `COMMAND_M17_TX_DONE` (0x0B, ESP32 → host).
+  * Debug builds only: `0x73` sets the M17 deviation.
+
+* 2.3 (firmware 18)
 * **Changelog:**
   * Transports: USB serial (Android) and BLE (iOS) work side by side. The host that last sent a valid frame
     (or, on BLE, subscribed to notifications) is the active one. On BLE, `COMMAND_HELLO` is sent when the
@@ -56,6 +62,9 @@ Each message consists of the following fields:
 | `0x08`       | `COMMAND_HOST_HL`       | Set High/Low state (parameters required)                       |
 | `0x09`       | `COMMAND_HOST_RSSI`     | Enable/disable RSSI reports (parameters required)              |
 | `0x0A`       | `COMMAND_HOST_APRS`     | Transmit one AX.25 frame (with FCS) as 1200 baud AFSK          |
+| `0x0B`       | `COMMAND_HOST_M17_START` | Start an M17 voice transmission (callsigns, CAN)              |
+| `0x0C`       | `COMMAND_HOST_M17_VOICE` | M17 stream payloads, 16 bytes (40 ms Codec2 3200) each        |
+| `0x0D`       | `COMMAND_HOST_M17_END`  | End the M17 stream after the queued payloads                   |
 
 ## Outgoing Commands (ESP32 → Android)
 
@@ -74,6 +83,7 @@ Each message consists of the following fields:
 | `0x08`       | `COMMAND_VERSION`       | Sends firmware version information          |
 | `0x09`       | `COMMAND_WINDOW_UPDATE` | Updates available receive window            |
 | `0x0A`       | `COMMAND_APRS_TX_DONE`  | APRS transmission finished (1) or rejected (0) |
+| `0x0B`       | `COMMAND_M17_TX_DONE`   | M17 transmission finished or rejected, with counters |
 
 ## Command Parameters
 
@@ -174,6 +184,44 @@ PTT), the bit-stuffed NRZI frame and 6 closing flags, waits for playout plus a 1
 replies with `COMMAND_APRS_TX_DONE(1)`. A frame with a bad length or FCS, or one sent while voice PTT is
 held, is answered with `COMMAND_APRS_TX_DONE(0)` and not transmitted. The AFSK level is lower while the
 SA818's pre-emphasis filter (`FILTER_PRE`) is on.
+
+### `COMMAND_HOST_M17_START` / `_VOICE` / `_END` Parameters (firmware 19)
+
+M17 stream mode, voice only (Codec2 3200). The host encodes the voice; the ESP32 builds the frames with
+libm17 (LSF, LICH, FEC, interleaving, randomizing) and generates the 4FSK waveform (RRC, 4800 Bd) on its
+own TX output, so it never passes through Opus.
+
+```c
+struct M17Start {        // COMMAND_HOST_M17_START (0x0B)
+  char    src[10];       // NUL-padded, up to 9 chars of the M17 alphabet
+  char    dst[10];       // e.g. "@ALL" (broadcast)
+  uint8_t can;           // channel access number 0..15
+} __attribute__((__packed__));
+```
+
+* `COMMAND_HOST_M17_START` keys PTT and starts the preamble (1.28 s, covering the SA818's TX audio mute),
+  then the LSF. It is rejected with `COMMAND_M17_TX_DONE(ok = 0)` for a bad callsign/CAN or while
+  transmitting.
+* `COMMAND_HOST_M17_VOICE` (0x0C) carries one or more 16-byte stream payloads (two 8-byte Codec2 3200
+  frames = 40 ms each). Send them in real time from the start; they are queued (up to 2.56 s, oldest
+  dropped beyond that) and sent after the LSF, so nothing is lost while the radio comes up. If the queue
+  runs dry, Codec2 silence is sent and counted as an underrun.
+* `COMMAND_HOST_M17_END` (0x0D): the queue is sent, the last frame carries the end-of-stream bit, then
+  the EoT marker; after playout the radio unkeys and replies `COMMAND_M17_TX_DONE`.
+* Use the wide (25 kHz) setting: the SA818 mic input clips at ~1.45 kHz deviation in narrow mode. The
+  outer symbols are sent at 2.0 kHz (spec: 2.4 kHz) so the RRC peaks stay below the clip at ~2.9 kHz.
+* While an M17 stream is active, `PTT_DOWN`, `PTT_UP`, `TX_AUDIO` and `APRS` are ignored or rejected.
+
+```c
+struct M17TxDone {       // COMMAND_M17_TX_DONE (0x0B, ESP32 -> host)
+  uint8_t  ok;           // 0: rejected or aborted (STOP, host disconnected, runaway timer)
+  uint16_t frames;       // stream frames sent
+  uint16_t underruns;    // frames filled with silence because the host was late
+  uint16_t dropped;      // payloads dropped because the queue was full
+} __attribute__((__packed__));
+```
+
+Debug builds: `COMMAND_HOST_DEBUG_M17` (0x73, `float` outer deviation in Hz) for test sweeps.
 
 ## TX audio
 

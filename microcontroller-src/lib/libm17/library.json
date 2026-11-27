@@ -1,0 +1,22 @@
+{
+  "name": "libm17",
+  "version": "1.4.3",
+  "description": "M17 Project C library (vendored subset: no unit tests or docs)",
+  "license": "GPL-2.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/M17-Project/libm17.git"
+  },
+  "build": {
+    "includeDir": ".",
+    "srcDir": ".",
+    "srcFilter": [
+      "+<m17.c>",
+      "+<decode/*.c>",
+      "+<encode/*.c>",
+      "+<math/*.c>",
+      "+<payload/*.c>",
+      "+<phy/*.c>"
+    ]
+  }
+}

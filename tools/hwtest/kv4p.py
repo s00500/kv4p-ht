@@ -15,11 +15,14 @@ DELIM = b"\xde\xad\xbe\xef"
 
 # host -> radio
 PTT_DOWN, PTT_UP, GROUP, FILTERS, STOP, CONFIG, TX_AUDIO, HL, RSSI, APRS = range(1, 11)
+M17_START, M17_VOICE, M17_END = 0x0B, 0x0C, 0x0D
+DEBUG_M17 = 0x73  # debug builds: float outer deviation in Hz
 # radio -> host
 R_SMETER, R_PTT_DOWN, R_PTT_UP = 0x53, 0x44, 0x55
 R_LOGS = {1: "I", 2: "E", 3: "W", 4: "D", 5: "T"}
 R_HELLO, R_RX_AUDIO, R_VERSION, R_WINDOW = 0x06, 0x07, 0x08, 0x09
 R_APRS_DONE = 0x0A
+R_M17_DONE = 0x0B
 
 BLE_SVC = "12345678-1234-5678-1234-56789abcdef0"
 BLE_RX = "12345678-1234-5678-1234-56789abcdef1"  # host writes
@@ -72,6 +75,7 @@ class Radio:
         self.rssi = []
         self.logs = []
         self.aprs_done = 0
+        self.m17_done = []  # dicts from M17_TX_DONE
         self.window_acks = 0
         self.events = []
         self._dec = opuslib.Decoder(SAMPLE_RATE, 1)
@@ -106,6 +110,12 @@ class Radio:
                 self.aprs_done += 1
                 if self.verbose:
                     print("  [radio] APRS TX done")
+            elif cmd == R_M17_DONE:
+                ok, frames, under, dropped = struct.unpack("<BHHH", p[:7])
+                d = dict(ok=bool(ok), frames=frames, underruns=under, dropped=dropped)
+                self.m17_done.append(d)
+                if self.verbose:
+                    print(f"  [radio] M17 TX done {d}")
             elif cmd in (R_PTT_DOWN, R_PTT_UP):
                 self.events.append((t, "physptt", cmd == R_PTT_DOWN))
             else:
@@ -140,6 +150,21 @@ class Radio:
 
     def aprs(self, ax25_with_fcs):
         self.send(APRS, ax25_with_fcs)
+
+    def m17_start(self, src, dst="@ALL", can=0):
+        self.send(M17_START, struct.pack("<10s10sB", src.encode(), dst.encode(), can))
+
+    def m17_voice(self, payloads):
+        """One or more 16-byte stream payloads (40 ms of Codec2 3200 each)."""
+        data = b"".join(payloads)
+        assert len(data) % 16 == 0
+        self.send(M17_VOICE, data)
+
+    def m17_end(self):
+        self.send(M17_END)
+
+    def m17_debug_deviation(self, outer_hz):
+        self.send(DEBUG_M17, struct.pack("<f", outer_hz))
 
     def clear_rx(self):
         with self._lock:
