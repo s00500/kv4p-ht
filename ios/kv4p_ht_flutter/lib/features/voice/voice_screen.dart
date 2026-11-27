@@ -9,6 +9,9 @@ import 'package:kv4p_ht/core/constants/radio_constants.dart';
 import 'package:kv4p_ht/data/datasources/local/database.dart' as db;
 import 'package:kv4p_ht/data/models/channel_memory.dart';
 import 'package:kv4p_ht/data/models/radio_state.dart';
+import 'package:kv4p_ht/features/m17/m17_providers.dart';
+import 'package:kv4p_ht/features/m17/widgets/m17_panel.dart';
+import 'package:kv4p_ht/m17/m17_tx_controller.dart';
 import 'package:kv4p_ht/providers/providers.dart';
 import 'package:kv4p_ht/features/voice/widgets/ptt_button.dart';
 import 'package:kv4p_ht/features/voice/widgets/s_meter.dart';
@@ -50,6 +53,10 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
 
   // Test APRS state
   bool _isSendingTestAprs = false;
+
+  // PTT routing: the press that is (or was last) held went to M17, and whether it is still held.
+  bool _pttIsM17 = false;
+  bool _m17PttHeld = false;
 
   @override
   void initState() {
@@ -184,6 +191,12 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   }
 
   Future<void> _tuneToMemory(db.ChannelMemory memory) async {
+    if (ref.read(m17TxControllerProvider).status.isBusy) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Wait until the M17 transmission has finished')),
+      );
+      return;
+    }
     final radioService = ref.read(radioServiceProvider);
     await radioService.tuneToMemory(
       _convertToDataModel(memory),
@@ -215,6 +228,13 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   }
 
   Future<void> _startPtt() async {
+    if (ref.read(m17ActiveProvider)) {
+      _pttIsM17 = true;
+      await _startM17Ptt();
+      return;
+    }
+    _pttIsM17 = false;
+
     final radioService = ref.read(radioServiceProvider);
     await radioService.startPtt();
 
@@ -227,11 +247,38 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   }
 
   Future<void> _stopPtt() async {
+    if (_pttIsM17) {
+      _m17PttHeld = false;
+      await ref.read(m17TxControllerProvider).pttUp();
+      return;
+    }
+
     // Stop recording first
     await _audioService.stopRecording();
 
     final radioService = ref.read(radioServiceProvider);
     await radioService.stopPtt();
+  }
+
+  /// M17 PTT: M17_START, microphone -> Codec2 -> M17_VOICE (see M17TxController).
+  Future<void> _startM17Ptt() async {
+    _m17PttHeld = true;
+    final notifier = ref.read(m17SettingsProvider.notifier);
+    var settings = await ref.read(m17SettingsProvider.future);
+    // Without an own M17 callsign the APRS one is used: re-read it in case it was just changed.
+    if (settings.usesAprsCallsign) settings = await notifier.reload();
+    if (!_m17PttHeld || !mounted) return; // released already
+    final problem = settings.problem;
+    if (problem != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('M17: $problem'),
+          action: SnackBarAction(label: 'Settings', onPressed: widget.onOpenSettings),
+        ),
+      );
+      return;
+    }
+    await ref.read(m17TxControllerProvider).pttDown(settings.startParams);
   }
 
   Future<void> _sendTestAprs() async {
@@ -369,6 +416,8 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     final sMeterAsync = ref.watch(sMeterProvider);
     final connectionStatusAsync = ref.watch(connectionStatusProvider);
     final memoriesAsync = ref.watch(channelMemoriesProvider);
+    final m17Active = ref.watch(m17ActiveProvider);
+    final m17Phase = (ref.watch(m17TxStatusProvider).valueOrNull ?? M17TxStatus.idle).phase;
 
     final radioMode = radioModeAsync.valueOrNull ?? RadioMode.stopped;
     final sMeterValue = sMeterAsync.valueOrNull ?? 0;
@@ -439,6 +488,9 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
               child: SMeter(value: sMeterValue),
             ),
 
+            // FM / M17 mode and M17 TX state
+            M17Panel(onOpenSettings: widget.onOpenSettings),
+
             // Debug HUD (tap to toggle)
             if (_showDebugHud && _lastStats != null)
               GestureDetector(
@@ -492,7 +544,10 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
                   // PTT button
                   PttButton(
                     enabled: isConnected && radioMode != RadioMode.stopped,
-                    isTransmitting: radioMode == RadioMode.tx,
+                    isTransmitting:
+                        m17Active ? m17Phase == M17TxPhase.transmitting : radioMode == RadioMode.tx,
+                    busy: m17Active && m17Phase == M17TxPhase.finishing,
+                    idleLabel: m17Active ? 'M17' : 'PTT',
                     onPttDown: _startPtt,
                     onPttUp: _stopPtt,
                   ),

@@ -10,6 +10,7 @@ import 'package:opus_flutter/opus_flutter.dart' as opus_flutter;
 import 'package:opus_dart/opus_dart.dart' as opus_dart;
 import 'package:record/record.dart';
 import 'package:kv4p_ht/core/constants/audio_constants.dart';
+import 'package:kv4p_ht/m17/m17_tx_controller.dart';
 
 /// Set to true to enable verbose logging for debugging
 const bool _kDebugLogging = false;
@@ -42,7 +43,7 @@ class AudioStats {
 }
 
 /// Audio service for capturing microphone and playing speaker audio
-class AudioService {
+class AudioService implements M17Microphone {
   bool _isInitialized = false;
   bool _isRecording = false;
   bool _isPlaying = false;
@@ -229,7 +230,32 @@ class AudioService {
     }
   }
 
+  /// Start capturing microphone audio as raw 16 kHz mono PCM16 (little-endian byte chunks as the recorder
+  /// delivers them), without the Opus encoder and without the FM TX gain. Used by M17, which encodes
+  /// with Codec2. Stop with [stopRecording]. Returns false if recording could not be started.
+  @override
+  Future<bool> startPcmRecording({required void Function(Uint8List pcm16k) onPcm}) async {
+    if (!_isInitialized || _isRecording) return false;
+
+    try {
+      final stream = await _recorder.startStream(RecordConfig(
+        encoder: AudioEncoder.pcm16bits,
+        sampleRate: AudioConstants.sampleRate,
+        numChannels: AudioConstants.channels,
+        bitRate: AudioConstants.sampleRate * AudioConstants.bitsPerSample,
+      ));
+      _isRecording = true;
+      // A stream error ends the audio; M17 then sends silence until PTT is released.
+      _recordingSubscription = stream.listen(onPcm, onError: (Object _) {});
+      return true;
+    } catch (_) {
+      _isRecording = false;
+      return false;
+    }
+  }
+
   /// Stop capturing microphone audio
+  @override
   Future<void> stopRecording() async {
     if (!_isRecording) return;
 

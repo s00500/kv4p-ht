@@ -17,6 +17,7 @@ DELIM = b"\xde\xad\xbe\xef"
 PTT_DOWN, PTT_UP, GROUP, FILTERS, STOP, CONFIG, TX_AUDIO, HL, RSSI, APRS = range(1, 11)
 M17_START, M17_VOICE, M17_END = 0x0B, 0x0C, 0x0D
 DEBUG_M17 = 0x73  # debug builds: float outer deviation in Hz
+DEBUG_TONE = 0x74  # debug builds: two tones straight into the TX output (amplitudes in Hz of deviation)
 # radio -> host
 R_SMETER, R_PTT_DOWN, R_PTT_UP = 0x53, 0x44, 0x55
 R_LOGS = {1: "I", 2: "E", 3: "W", 4: "D", 5: "T"}
@@ -163,8 +164,13 @@ class Radio:
     def m17_end(self):
         self.send(M17_END)
 
-    def m17_debug_deviation(self, outer_hz):
-        self.send(DEBUG_M17, struct.pack("<f", outer_hz))
+    def m17_debug_deviation(self, outer_hz, eq=None):
+        """Outer symbol deviation (Hz) and, if given, the SA818 pre-equaliser on/off (debug firmware)."""
+        self.send(DEBUG_M17, struct.pack("<f", outer_hz) + (b"" if eq is None else bytes([1 if eq else 0])))
+
+    def debug_tone(self, f1, a1, f2=0.0, a2=0.0, seconds=3.0):
+        """Key up and play f1/f2 (Hz) at a1/a2 (Hz of deviation) for `seconds`; ends with an M17_TX_DONE report."""
+        self.send(DEBUG_TONE, struct.pack("<5f", f1, a1, f2, a2, seconds))
 
     def clear_rx(self):
         with self._lock:

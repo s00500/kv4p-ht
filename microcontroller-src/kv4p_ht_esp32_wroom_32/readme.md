@@ -10,7 +10,7 @@ The KV4P-HT protocol defines the communication interface between the microcontro
 * **Changelog:**
   * Added M17 voice TX: `COMMAND_HOST_M17_START` (0x0B), `COMMAND_HOST_M17_VOICE` (0x0C),
     `COMMAND_HOST_M17_END` (0x0D) and the report `COMMAND_M17_TX_DONE` (0x0B, ESP32 → host).
-  * Debug builds only: `0x73` sets the M17 deviation.
+  * Debug builds only: `0x73` sets the M17 deviation and equaliser, `0x74` plays test tones.
 
 * 2.3 (firmware 18)
 * **Changelog:**
@@ -209,7 +209,11 @@ struct M17Start {        // COMMAND_HOST_M17_START (0x0B)
 * `COMMAND_HOST_M17_END` (0x0D): the queue is sent, the last frame carries the end-of-stream bit, then
   the EoT marker; after playout the radio unkeys and replies `COMMAND_M17_TX_DONE`.
 * Use the wide (25 kHz) setting: the SA818 mic input clips at ~1.45 kHz deviation in narrow mode. The
-  outer symbols are sent at 2.0 kHz (spec: 2.4 kHz) so the RRC peaks stay below the clip at ~2.9 kHz.
+  outer symbols are sent at the spec's 2.4 kHz; the SA818 limits the highest RRC peaks at ~2.9 kHz
+  (measured outer level ~2.3 kHz, 99% bandwidth 8.5 kHz, adjacent channel -36 dBc).
+* The SA818's TX audio path rolls off below ~100 Hz (a 4th-order high-pass at ~30 Hz), which closes the
+  4FSK eye. The firmware pre-equalises it (zero-phase, 80 ms look-ahead; see `m17_tx.h` and
+  `tools/hwtest/m17_eq_design.py`). Latency from `M17_START` to the first voice frame on air is ~1.4 s.
 * While an M17 stream is active, `PTT_DOWN`, `PTT_UP`, `TX_AUDIO` and `APRS` are ignored or rejected.
 
 ```c
@@ -221,7 +225,13 @@ struct M17TxDone {       // COMMAND_M17_TX_DONE (0x0B, ESP32 -> host)
 } __attribute__((__packed__));
 ```
 
-Debug builds: `COMMAND_HOST_DEBUG_M17` (0x73, `float` outer deviation in Hz) for test sweeps.
+Debug builds:
+
+* `COMMAND_HOST_DEBUG_M17` (0x73): `float` outer deviation in Hz, optionally followed by `uint8_t`
+  equaliser on/off, for test sweeps.
+* `COMMAND_HOST_DEBUG_TONE` (0x74): `struct { float f1, a1, f2, a2, seconds; }` keys up and plays two tones
+  straight into the TX output (amplitudes in Hz of wide-mode deviation, no Opus, limiter or equaliser);
+  ends with `COMMAND_M17_TX_DONE`. Used by `tools/hwtest/tx_lowfreq.py`.
 
 ## TX audio
 

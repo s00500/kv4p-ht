@@ -55,11 +55,31 @@ Results on firmware 18 (both transports):
 | `aprs_rx_test.py` | APRS from the HackRF through the radio's RX chain, decoded by direwolf |
 | `m17_tx_test.py` | M17 voice TX (`[ble|usb] [--seconds S] [--dev HZ,HZ]`): known payloads -> radio -> HackRF -> `m17.py` receiver; checks LSF CRC/callsigns, every payload, LICH, EOS/EoT, deviation, pre-FEC BER. `--selftest` checks the decoder alone |
 | `m17.py` | M17 stream receiver written from the spec (RRC matched filter, sync, Viterbi, Golay, CRC), independent of the firmware's libm17 |
+| `m17_interop_test.py` | Real speech: TTS -> `c2enc` 3200 -> radio -> HackRF -> `m17.py` and the reference `m17-demod` (m17-cxx-demod); checks its payloads bit-exact and writes WAVs to `.scratchpad/m17_interop/`. Needs codec2 and m17-cxx-demod built (see the script's docstring) |
+| `tx_lowfreq.py` | Debug-build tone generator (`0x74`, no Opus): SA818 TX response 10 Hz-3 kHz, and whether it clips before or after its high-pass (`[usb|ble] [sweep] [clip]`) |
+| `m17_eq_design.py` | Designs the firmware's M17 pre-equaliser from the measured response, prints the C coefficients and the simulated ISI |
 | `audio_quality.py` | Real speech both ways (TTS or `--file`), scored vs the original: PESQ nb/wb, STOI, pause noise, response; WAVs to `.scratchpad/audio_quality/` |
 | `adc_sweep.py`, `opus_sweep.py` | Debug-build only: ADC rate/APLL and Opus bitrate/complexity sweeps |
 
 Debug firmware builds (not `esp32dev-release`) accept extra commands used by these tools: `0x70`
-capture raw ADC samples, `0x71` set ADC rate/APLL, `0x72` set RX Opus bitrate/complexity.
+capture raw ADC samples, `0x71` set ADC rate/APLL, `0x72` set RX Opus bitrate/complexity, `0x73` M17
+deviation/equaliser, `0x74` test tones.
+
+The M17 tools capture with HackRF gains LNA 32 / VGA 20 (`tx_lowfreq.GAIN`): with the bench layout of
+2026-11-27 the older default of 8/10 left the radio at 1-2 of 127 counts, and the FM noise from that
+quantisation dominated the measurement.
+
+## M17 TX on firmware 19
+
+| Test | Result |
+|---|---|
+| SA818 TX response, tones (filters off) | 4th-order high-pass: -1.9 dB at 100 Hz, -6.5 dB at 50 Hz, -22 dB at 20 Hz, -42 dB at 10 Hz |
+| Clip location: 25 Hz at up to 9 kHz-equivalent drive + 1 kHz | linear, no sidebands: the SA818 limits only after its high-pass |
+| M17 without equaliser | eye closed: raw BER 11%, LSF CRC bad, 3-8 of 100 frames |
+| M17 with equaliser, outer 1.8 / 2.2 / 2.4 kHz, USB | 100/100 payloads exact, LICH, EOS, EoT ok; eye SNR 20-21 dB, raw BER <= 3e-4 |
+| M17 with equaliser, defaults (2.4 kHz), BLE, 10 s | 250/250 payloads exact, 0 underruns, raw BER 2e-5 |
+| Interop, real speech over BLE (`m17_interop_test.py`) | m17-demod: LSF ok, every frame from lock (frame 8-10) to EOS bit-exact, audio envelope correlation 0.999 with `c2dec` of the sent bits. m17-demod skips the first 10-16 frames while locking, also on its own `m17-mod` signal |
+| RF spectrum at 2.4 kHz | 99% bandwidth 8.5 kHz, adjacent 12.5 kHz channel -36 dBc (ideal M17: 8.9 kHz, -34.6 dBc) |
 
 ## Hardware findings behind the firmware 18 changes
 

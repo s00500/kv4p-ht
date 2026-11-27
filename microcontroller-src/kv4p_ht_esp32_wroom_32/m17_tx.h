@@ -12,9 +12,13 @@
  * On air: preamble (long enough to cover the SA818's TX audio mute after PTT) -> LSF -> stream frames
  * (LICH counter 0..5, frame number) -> last frame with the end-of-stream bit -> EoT marker -> unkey.
  *
- * Deviation: the SA818 mic input clips at ~2.9 kHz deviation in wide mode and ~1.45 kHz in narrow mode
- * (TX_LIMIT_CEILING). The RRC-shaped signal peaks at ~1.45x the outer symbol level, so the spec's 2.4 kHz
- * outer deviation would clip; M17_OUTER_DEV_HZ stays below that. M17 needs the wide (25 kHz) setting.
+ * Deviation: the spec's 2.4 kHz for the outer symbols. The SA818 limits at ~2.9 kHz deviation in wide mode
+ * (~1.45 kHz in narrow mode, so M17 needs the wide 25 kHz setting), and the RRC-shaped signal peaks at
+ * ~1.44x the outer level, so the highest peaks are limited. Measured on air (tools/hwtest/m17_tx_test.py):
+ * outer level ~2.3 kHz, eye SNR ~21 dB, 99% bandwidth 8.5 kHz and -36 dBc in the adjacent 12.5 kHz
+ * channel, slightly better than an ideal unclipped M17 signal.
+ *
+ * The SA818's low-frequency roll-off would close the eye; M17Equalizer below compensates it.
  */
 
 #include <Arduino.h>
@@ -32,7 +36,7 @@ static_assert(AUDIO_SAMPLE_RATE * M17_DECIM == M17_SYMBOL_RATE * M17_SPS48, "M17
 
 // PDM full-scale units per Hz of deviation in wide mode (AFSK: 2000 -> ~2.7 kHz, limiter: 2200 -> ~2.9 kHz).
 #define M17_PDM_PER_HZ         0.75f
-#define M17_OUTER_DEV_HZ       2000.0f  // spec: 2400; see the deviation note above
+#define M17_OUTER_DEV_HZ       2400.0f  // spec value; see the deviation note above
 // The SA818 passes TX audio only 0.55-0.9 s after PTT and fades it in (AFSK needed 1.25 s of flags), so the
 // preamble covers that. Payloads the host sends meanwhile are queued, like held-back voice audio: no words
 // are lost, at the cost of ~1.3 s latency. The spec's minimum preamble is 40 ms.
@@ -90,7 +94,84 @@ private:
   float gain = 0;
 };
 
-enum M17TxState { M17_IDLE, M17_PREAMBLE, M17_LSF, M17_STREAM, M17_EOT, M17_FINISH };
+/**
+ * Pre-equaliser for the SA818's low-frequency roll-off (design, measurements and derivation:
+ * tools/hwtest/m17_eq_design.py, tools/hwtest/tx_lowfreq.py).
+ *
+ * The SA818 TX audio path is a 4th-order high-pass at ~30 Hz even with SETFILTER all off. 4FSK has energy
+ * down to DC, and the high-pass's phase error reaches several hundred Hz: without this the eye on air was
+ * closed (raw BER 11%, LSF CRC failing). The SA818 only clips after its high-pass (a 25 Hz tone stays linear
+ * at 3x the in-band clip level), so the low frequencies can be boosted before it.
+ *
+ * The equaliser is the regularised zero-phase inverse conj(H) / (|H|^2 + 0.01): overall response |H|^2 /
+ * (|H|^2 + 0.01), a zero-phase high-pass at ~20 Hz. It factors into a causal part (two biquads) and an
+ * anti-causal high-pass (two biquads) that runs backwards in time over the current frame plus
+ * M17_EQ_LOOKAHEAD frames of look-ahead. Cost: ~1.3 MFLOP/s, 80 ms of extra delay, peaks before the SA818 at
+ * ~2.9x the outer symbol level (on air ~1.44x, same as without the roll-off).
+ */
+struct M17Biquad {
+  float b0, b1, b2, a1, a2;
+};
+static const M17Biquad M17_EQ_CAUSAL[2] = {
+    {1.015943133e+00f, -2.000892340e+00f, 9.851013284e-01f, -1.988046803e+00f, 9.880842341e-01f},
+    {1.000000000e+00f, -1.978677501e+00f, 9.788351077e-01f, -1.991760444e+00f, 9.918241836e-01f},
+};
+static const M17Biquad M17_EQ_REVERSE[2] = {
+    {9.899543668e-01f, -1.979908734e+00f, 9.899543668e-01f, -1.988046803e+00f, 9.880842341e-01f},
+    {1.000000000e+00f, -2.000000000e+00f, 1.000000000e+00f, -1.991760444e+00f, 9.918241836e-01f},
+};
+#define M17_EQ_LOOKAHEAD 2  // frames; the anti-causal part's warm-up error is negligible after 80 ms
+
+class M17Equalizer {
+public:
+  void reset() {
+    first = held = 0;
+    memset(zc, 0, sizeof(zc));
+  }
+
+  // Takes one frame of M17_SAMPLES_PER_FRAME samples. Once M17_EQ_LOOKAHEAD frames of look-ahead are
+  // buffered, writes the equalised frame that many frames older to out and returns true.
+  bool push(const int16_t *in, int16_t *out) {
+    memcpy(ring[(first + held) % N], in, sizeof(ring[0]));
+    if (++held < N) return false;
+    float z[2][2] = {};
+    for (int f = N - 1; f >= 0; f--) {  // anti-causal part: backwards from the newest sample, zero state
+      const int16_t *x = ring[(first + f) % N];
+      for (int i = M17_SAMPLES_PER_FRAME - 1; i >= 0; i--) {
+        float v = run(M17_EQ_REVERSE, z, x[i]);
+        if (f == 0) tmp[i] = v;
+      }
+    }
+    for (int i = 0; i < M17_SAMPLES_PER_FRAME; i++) {
+      float v = run(M17_EQ_CAUSAL, zc, tmp[i]);  // not inside constrain(): it is a macro
+      out[i]  = (int16_t)constrain(v, -32767.0f, 32767.0f);
+    }
+    first = (first + 1) % N;
+    held--;
+    return true;
+  }
+
+private:
+  static const int N = M17_EQ_LOOKAHEAD + 1;
+
+  // Two biquads in cascade, transposed direct form II.
+  static inline float run(const M17Biquad *s, float z[2][2], float x) {
+    for (int k = 0; k < 2; k++) {
+      float y  = s[k].b0 * x + z[k][0];
+      z[k][0] = s[k].b1 * x - s[k].a1 * y + z[k][1];
+      z[k][1] = s[k].b2 * x - s[k].a2 * y;
+      x        = y;
+    }
+    return x;
+  }
+
+  int16_t ring[N][M17_SAMPLES_PER_FRAME];
+  float tmp[M17_SAMPLES_PER_FRAME];
+  float zc[2][2];
+  uint8_t first = 0, held = 0;
+};
+
+enum M17TxState { M17_IDLE, M17_PREAMBLE, M17_LSF, M17_STREAM, M17_EOT, M17_FINISH, M17_TONE };
 
 static M17TxState m17State = M17_IDLE;
 static M17Modulator m17Mod;
@@ -102,7 +183,11 @@ static uint16_t m17PreambleSent = 0, m17FrameNumber = 0, m17Frames = 0, m17Under
 static uint8_t m17LichCnt = 0;
 static Mode m17ReturnMode = MODE_RX;
 static int16_t m17Pcm[M17_SAMPLES_PER_FRAME + 32];
+static M17Equalizer m17Eq;
+static int16_t m17EqOut[M17_SAMPLES_PER_FRAME];
+static bool m17EqActive = false;           // this transmission goes through m17Eq
 float m17OuterDevHz = M17_OUTER_DEV_HZ;  // adjustable in debug builds (COMMAND_HOST_DEBUG_M17)
+bool m17EqEnabled   = true;              // can be switched off in debug builds (COMMAND_HOST_DEBUG_M17)
 
 inline bool m17TxActive() {
   return m17State != M17_IDLE;
@@ -141,11 +226,14 @@ bool m17TxStart(const M17Start &start) {
   m17PreambleSent = m17FrameNumber = m17Frames = m17Underruns = m17Dropped = 0;
   m17LichCnt                                                      = 0;
   m17Mod.begin(m17OuterDevHz / 3.0f * M17_PDM_PER_HZ);
+  m17Eq.reset();
+  m17EqActive   = m17EqEnabled;
   m17ReturnMode = (mode == MODE_STOPPED) ? MODE_STOPPED : MODE_RX;
   setMode(MODE_TX);  // starts the I2S output and keys PTT
   txExternalSource = true;
   m17State         = M17_PREAMBLE;
-  _LOGI("M17 TX %s -> %s, CAN %u, outer deviation %.0f Hz", src, dst, start.can, m17OuterDevHz);
+  _LOGI("M17 TX %s -> %s, CAN %u, outer deviation %.0f Hz, equaliser %s", src, dst, start.can, m17OuterDevHz,
+        m17EqActive ? "on" : "off");
   return true;
 }
 
@@ -168,11 +256,57 @@ void m17TxEnd() {
   if (m17TxActive()) m17EndRequested = true;
 }
 
+#ifndef RELEASE
+// COMMAND_HOST_DEBUG_TONE: up to two sine tones (amplitudes in Hz of wide-mode deviation) straight into the
+// PDM output, bypassing Opus, for measuring the SA818's TX audio path (frequency response, clip point).
+static float m17ToneF[2], m17ToneA[2], m17TonePh[2];
+static uint32_t m17ToneLeft = 0;
+
+bool m17ToneStart(const DebugTone &t) {
+  if (m17TxActive() || mode == MODE_TX) return false;
+  m17ToneF[0] = t.f1;
+  m17ToneF[1] = t.f2;
+  m17ToneA[0] = constrain(t.a1, 0.0f, 20000.0f) * M17_PDM_PER_HZ;
+  m17ToneA[1] = constrain(t.a2, 0.0f, 20000.0f) * M17_PDM_PER_HZ;
+  m17TonePh[0] = m17TonePh[1] = 0;
+  m17ToneLeft  = (uint32_t)(constrain(t.seconds, 0.1f, 20.0f) * AUDIO_SAMPLE_RATE);
+  m17Frames = m17Underruns = m17Dropped = 0;
+  m17Mod.begin(0.0f);   // the FINISH step rings the modulator out: silent here
+  m17EqActive = false;  // tones measure the raw path
+  m17ReturnMode = (mode == MODE_STOPPED) ? MODE_STOPPED : MODE_RX;
+  setMode(MODE_TX);
+  txExternalSource = true;
+  m17State         = M17_TONE;
+  _LOGI("debug tone %.1f Hz / %.0f Hz dev + %.1f Hz / %.0f Hz dev, %.1f s", t.f1, t.a1, t.f2, t.a2, t.seconds);
+  return true;
+}
+
+static void m17ToneFrame() {
+  for (int i = 0; i < M17_SAMPLES_PER_FRAME; i++) {
+    float v = 0;
+    for (int k = 0; k < 2; k++) {
+      v += m17ToneA[k] * sinf(m17TonePh[k]);
+      m17TonePh[k] += 2.0f * (float)M_PI * m17ToneF[k] / AUDIO_SAMPLE_RATE;
+      if (m17TonePh[k] > (float)M_PI) m17TonePh[k] -= 2.0f * (float)M_PI;
+    }
+    m17Pcm[i] = (int16_t)constrain(v, -32767.0f, 32767.0f);
+  }
+  m17ToneLeft = m17ToneLeft > M17_SAMPLES_PER_FRAME ? m17ToneLeft - M17_SAMPLES_PER_FRAME : 0;
+  if (m17ToneLeft == 0) m17State = M17_FINISH;
+  txSetPending(m17Pcm, M17_SAMPLES_PER_FRAME);
+}
+#endif
+
 // Generates the next 40 ms frame and hands it to the TX output (non-blocking).
 static void m17NextFrame() {
   int8_t sym[SYM_PER_FRA];
   uint32_t n = 0;
   switch (m17State) {
+#ifndef RELEASE
+    case M17_TONE:
+      m17ToneFrame();
+      return;
+#endif
     case M17_PREAMBLE:
       gen_preamble_i8(sym, &n, PREAM_LSF);
       if (++m17PreambleSent >= M17_PREAMBLE_FRAMES) m17State = M17_LSF;
@@ -210,8 +344,12 @@ static void m17NextFrame() {
     default:
       return;
   }
-  size_t samples = m17Mod.push(sym, SYM_PER_FRA, m17Pcm);
-  txSetPending(m17Pcm, samples);
+  size_t samples = m17Mod.push(sym, SYM_PER_FRA, m17Pcm);  // always M17_SAMPLES_PER_FRAME
+  if (!m17EqActive) {
+    txSetPending(m17Pcm, samples);
+  } else if (m17Eq.push(m17Pcm, m17EqOut)) {  // nothing yet while the look-ahead fills
+    txSetPending(m17EqOut, M17_SAMPLES_PER_FRAME);
+  }
 }
 
 static void m17Finish(bool ok) {
@@ -239,11 +377,19 @@ void m17TxLoop() {
     return;
   }
   // Keep the DMA topped up: one frame is generated whenever the previous one has been handed over.
-  for (int guard = 0; guard < 3; guard++) {
+  for (int guard = 0; guard < 3 + M17_EQ_LOOKAHEAD; guard++) {
     if (!txFlushPending(0)) return;  // DMA full
     if (m17State == M17_FINISH) {
-      static const int8_t zeros[8] = {0};
-      txWriteBlocking(m17Pcm, m17Mod.push(zeros, sizeof(zeros), m17Pcm));  // let the filter ring out
+      static const int8_t zeros[SYM_PER_FRA] = {0};
+      if (m17EqActive) {
+        // one frame lets the RRC ring out, then flush the equaliser's look-ahead
+        for (int f = 0; f <= M17_EQ_LOOKAHEAD; f++) {
+          m17Mod.push(zeros, SYM_PER_FRA, m17Pcm);
+          if (m17Eq.push(m17Pcm, m17EqOut)) txWriteBlocking(m17EqOut, M17_SAMPLES_PER_FRAME);
+        }
+      } else {
+        txWriteBlocking(m17Pcm, m17Mod.push(zeros, 8, m17Pcm));  // let the filter ring out
+      }
       txDrain();
       setMode(m17ReturnMode);
       m17Finish(true);

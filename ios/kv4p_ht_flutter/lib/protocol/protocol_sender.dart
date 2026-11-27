@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'package:kv4p_ht/core/constants/protocol_constants.dart';
 import 'package:kv4p_ht/data/models/radio_state.dart';
+import 'package:kv4p_ht/m17/m17_protocol.dart';
 
 /// Set to true to enable verbose logging for debugging
 const bool _kDebugLogging = false;
@@ -48,11 +49,11 @@ class ProtocolSender {
   Future<void> sendCommand(SendCommand command, [Uint8List? params]) async {
     final frame = _buildFrame(command, params);
     // Only log non-audio commands to reduce noise
-    if (_kDebugLogging && command != SendCommand.txAudio) {
+    if (_kDebugLogging && command != SendCommand.txAudio && command != SendCommand.m17Voice) {
       print('[SENDER] Sending ${command.name} (0x${command.value.toRadixString(16)}), frame: ${frame.length} bytes');
     }
     await _write(frame);
-    if (_kDebugLogging && command != SendCommand.txAudio) {
+    if (_kDebugLogging && command != SendCommand.txAudio && command != SendCommand.m17Voice) {
       print('[SENDER] ${command.name} sent');
     }
   }
@@ -137,4 +138,21 @@ class ProtocolSender {
   Future<void> sendAprsPacket(Uint8List ax25Frame) {
     return sendCommand(SendCommand.aprs, ax25Frame);
   }
+
+  /// Start an M17 voice transmission (firmware 19+). Throws [ArgumentError] for invalid parameters.
+  Future<void> sendM17Start(M17StartParams params) {
+    return sendCommand(SendCommand.m17Start, params.toBytes());
+  }
+
+  /// Send one or more 16-byte M17 stream payloads (Codec2 3200, 40 ms each).
+  Future<void> sendM17Voice(Uint8List payloads) {
+    if (payloads.isEmpty || payloads.length % M17Protocol.payloadBytes != 0) {
+      throw ArgumentError.value(
+          payloads.length, 'payloads.length', 'must be a non-zero multiple of ${M17Protocol.payloadBytes}');
+    }
+    return sendCommand(SendCommand.m17Voice, payloads);
+  }
+
+  /// End the M17 stream; the radio sends what it has queued, unkeys and reports COMMAND_M17_TX_DONE.
+  Future<void> sendM17End() => sendCommand(SendCommand.m17End);
 }

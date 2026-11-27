@@ -25,6 +25,9 @@ dependencies:
   opus_dart: ^3.0.0
   flutter_sound: ^9.2.13
   record: ^6.0.0  # Microphone recording (latest stable)
+  # Codec2 3200 encoder for M17 voice (local package, vendored C sources built by its hook)
+  codec2_ffi:
+    path: packages/codec2_ffi
 
   # Database
   drift: ^2.22.1

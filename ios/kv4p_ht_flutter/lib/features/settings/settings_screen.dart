@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kv4p_ht/core/constants/radio_constants.dart';
 import 'package:kv4p_ht/data/models/radio_state.dart';
+import 'package:kv4p_ht/features/m17/m17_providers.dart';
+import 'package:kv4p_ht/features/m17/widgets/m17_settings_tiles.dart';
 import 'package:kv4p_ht/providers/providers.dart';
 
 /// Settings screen
@@ -73,6 +75,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final m17Active = ref.watch(m17ActiveProvider);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Settings'),
@@ -107,6 +110,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // Bandwidth
           ListTile(
             title: const Text('Bandwidth'),
+            subtitle: m17Active ? const Text('M17 mode uses 25 kHz') : null,
             trailing: SegmentedButton<int>(
               segments: const [
                 ButtonSegment(value: 0, label: Text('12.5 kHz')),
@@ -145,6 +149,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
           // Audio Filters
           _SectionHeader(title: 'Audio Filters'),
+          if (m17Active)
+            const ListTile(
+              dense: true,
+              leading: Icon(Icons.info_outline),
+              title: Text('The radio\'s filters are off while M17 mode is on; these choices apply again '
+                  'when you switch back to FM.'),
+            ),
 
           SwitchListTile(
             title: const Text('Pre-emphasis'),
@@ -184,6 +195,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               await _applyFilters();
             },
           ),
+
+          const Divider(),
+
+          // M17 digital voice (firmware 19+)
+          _SectionHeader(title: 'M17 Digital Voice'),
+          const M17SettingsTiles(),
 
           const Divider(),
 

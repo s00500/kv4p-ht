@@ -46,7 +46,8 @@ enum RcvCommand {
   COMMAND_HOST_DEBUG_CAPTURE = 0x70, // [COMMAND_HOST_DEBUG_CAPTURE(uint16_t samples)] - debug builds only
   COMMAND_HOST_DEBUG_ADC     = 0x71, // [COMMAND_HOST_DEBUG_ADC(uint32_t rate, uint8_t apll)] - debug builds only
   COMMAND_HOST_DEBUG_OPUS    = 0x72, // [COMMAND_HOST_DEBUG_OPUS(uint32_t bitrate, uint8_t complexity)] - debug builds only
-  COMMAND_HOST_DEBUG_M17     = 0x73, // [COMMAND_HOST_DEBUG_M17(float outerDeviationHz)] - debug builds only
+  COMMAND_HOST_DEBUG_M17     = 0x73, // [COMMAND_HOST_DEBUG_M17(float outerDeviationHz[, uint8_t equaliser])] - debug builds only
+  COMMAND_HOST_DEBUG_TONE    = 0x74, // [COMMAND_HOST_DEBUG_TONE(DebugTone)] - debug builds only
 };
 
 // Outgoing commands (ESP32 -> Android)
@@ -151,6 +152,14 @@ struct [[gnu::packed]] M17TxDone {
   uint16_t dropped;    // payloads dropped because the queue was full
 };
 REQUIRE_TRIVIALLY_COPYABLE(M17TxDone);
+
+// COMMAND_HOST_DEBUG_TONE (debug builds): two tones straight into the TX output; amplitudes in Hz of
+// wide-mode deviation. Ends with COMMAND_M17_TX_DONE.
+struct [[gnu::packed]] DebugTone {
+  float f1, a1, f2, a2;
+  float seconds;
+};
+REQUIRE_TRIVIALLY_COPYABLE(DebugTone);
 
 /**
  * Send a command with params via active transport

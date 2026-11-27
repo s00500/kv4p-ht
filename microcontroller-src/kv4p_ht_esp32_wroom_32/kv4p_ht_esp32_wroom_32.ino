@@ -296,10 +296,18 @@ void handleCommands(RcvCommand command, uint8_t *params, size_t param_len) {
       break;
 #ifndef RELEASE
     case COMMAND_HOST_DEBUG_M17:
-      if (param_len == sizeof(float)) {
+      if (param_len == sizeof(float) || param_len == sizeof(float) + 1) {
         memcpy(&m17OuterDevHz, params, sizeof(float));
         m17OuterDevHz = constrain(m17OuterDevHz, 200.0f, 3000.0f);
-        _LOGI("M17 outer deviation %.0f Hz", m17OuterDevHz);
+        if (param_len > sizeof(float)) m17EqEnabled = params[sizeof(float)] != 0;
+        _LOGI("M17 outer deviation %.0f Hz, equaliser %s", m17OuterDevHz, m17EqEnabled ? "on" : "off");
+      }
+      break;
+    case COMMAND_HOST_DEBUG_TONE:
+      if (param_len == sizeof(DebugTone)) {
+        DebugTone t;
+        memcpy(&t, params, sizeof(t));
+        if (!m17ToneStart(t)) sendM17TxDone(false, 0, 0, 0);
       }
       break;
     case COMMAND_HOST_DEBUG_CAPTURE:

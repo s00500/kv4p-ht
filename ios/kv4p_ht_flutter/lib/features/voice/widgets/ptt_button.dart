@@ -8,12 +8,24 @@ class PttButton extends StatefulWidget {
   final VoidCallback onPttDown;
   final VoidCallback onPttUp;
 
+  /// Label while idle and while transmitting.
+  final String idleLabel;
+  final String activeLabel;
+
+  /// Still transmitting after release (M17 plays out its queue): orange with [busyLabel], ignores touches.
+  final bool busy;
+  final String busyLabel;
+
   const PttButton({
     super.key,
     required this.enabled,
     required this.isTransmitting,
     required this.onPttDown,
     required this.onPttUp,
+    this.idleLabel = 'PTT',
+    this.activeLabel = 'TX',
+    this.busy = false,
+    this.busyLabel = 'TX',
   });
 
   @override
@@ -24,6 +36,9 @@ class _PttButtonState extends State<PttButton>
     with SingleTickerProviderStateMixin {
   late AnimationController _animationController;
   late Animation<double> _scaleAnimation;
+
+  // A press that started while busy: its release must not call onPttUp either.
+  bool _ignoringPress = false;
 
   @override
   void initState() {
@@ -47,6 +62,10 @@ class _PttButtonState extends State<PttButton>
   }
 
   void _onTapDown(TapDownDetails details) {
+    if (widget.busy) {
+      _ignoringPress = true;
+      return;
+    }
     if (!widget.enabled) return;
     _animationController.forward();
     HapticFeedback.heavyImpact();
@@ -54,6 +73,10 @@ class _PttButtonState extends State<PttButton>
   }
 
   void _onTapUp(TapUpDetails details) {
+    if (_ignoringPress) {
+      _ignoringPress = false;
+      return;
+    }
     if (!widget.enabled) return;
     _animationController.reverse();
     HapticFeedback.lightImpact();
@@ -61,6 +84,10 @@ class _PttButtonState extends State<PttButton>
   }
 
   void _onTapCancel() {
+    if (_ignoringPress) {
+      _ignoringPress = false;
+      return;
+    }
     if (!widget.enabled) return;
     _animationController.reverse();
     widget.onPttUp();
@@ -69,7 +96,9 @@ class _PttButtonState extends State<PttButton>
   @override
   Widget build(BuildContext context) {
     final Color buttonColor;
-    if (!widget.enabled) {
+    if (widget.busy) {
+      buttonColor = Colors.orange;
+    } else if (!widget.enabled) {
       buttonColor = Colors.grey;
     } else if (widget.isTransmitting) {
       buttonColor = Colors.red;
@@ -95,8 +124,8 @@ class _PttButtonState extends State<PttButton>
                 boxShadow: [
                   BoxShadow(
                     color: buttonColor.withOpacity(0.5),
-                    blurRadius: widget.isTransmitting ? 20 : 10,
-                    spreadRadius: widget.isTransmitting ? 5 : 2,
+                    blurRadius: widget.isTransmitting || widget.busy ? 20 : 10,
+                    spreadRadius: widget.isTransmitting || widget.busy ? 5 : 2,
                   ),
                 ],
               ),
@@ -105,13 +134,21 @@ class _PttButtonState extends State<PttButton>
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(
-                      widget.isTransmitting ? Icons.mic : Icons.mic_none,
+                      widget.busy
+                          ? Icons.hourglass_top
+                          : widget.isTransmitting
+                              ? Icons.mic
+                              : Icons.mic_none,
                       size: 48,
                       color: Colors.white,
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      widget.isTransmitting ? 'TX' : 'PTT',
+                      widget.busy
+                          ? widget.busyLabel
+                          : widget.isTransmitting
+                              ? widget.activeLabel
+                              : widget.idleLabel,
                       style: const TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.bold,

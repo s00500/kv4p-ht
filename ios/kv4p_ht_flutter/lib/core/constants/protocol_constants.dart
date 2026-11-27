@@ -34,7 +34,10 @@ enum SendCommand {
   txAudio(0x07),
   highLow(0x08),
   rssi(0x09),
-  aprs(0x0A);  // Send AX.25 frame, ESP32 generates AFSK
+  aprs(0x0A),  // Send AX.25 frame, ESP32 generates AFSK
+  m17Start(0x0B), // firmware 19+: key up for an M17 voice stream (struct M17Start)
+  m17Voice(0x0C), // firmware 19+: n x 16-byte M17 stream payloads (40 ms Codec2 3200 each)
+  m17End(0x0D); // firmware 19+: end the M17 stream after the queued payloads
 
   final int value;
   const SendCommand(this.value);
@@ -54,7 +57,8 @@ enum ReceiveCommand {
   rxAudio(0x07),
   version(0x08),
   windowUpdate(0x09),
-  aprsTxDone(0x0A); // firmware 18+: COMMAND_HOST_APRS transmission finished (param: 1 = sent, 0 = rejected)
+  aprsTxDone(0x0A), // firmware 18+: COMMAND_HOST_APRS transmission finished (param: 1 = sent, 0 = rejected)
+  m17TxDone(0x0B); // firmware 19+: M17 transmission finished or rejected (struct M17TxDone)
 
   final int value;
   const ReceiveCommand(this.value);

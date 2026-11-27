@@ -2,9 +2,10 @@
 -> HackRF -> FM demod -> m17.Receiver. Checks the LSF (CRC, callsigns), every stream frame's payload against
 what was sent, frame numbers, LICH, EOS/EoT, deviation and pre-FEC BER.
 
-  python m17_tx_test.py [ble|usb] [--seconds S] [--dev HZ[,HZ...]] [--src CALL] [--selftest]
+  python m17_tx_test.py [ble|usb] [--seconds S] [--dev HZ[,HZ...]] [--eq on|off|both] [--src CALL] [--selftest]
 
 --dev sets the outer-symbol deviation (debug firmware) and runs one transmission per value.
+--eq switches the SA818 low-frequency pre-equaliser (debug firmware; default on).
 --selftest only checks the decoder against its own encoder (no radio, no RF).
 """
 import argparse
@@ -42,15 +43,18 @@ def selftest():
     print("selftest OK")
 
 
-def one_tx(r, args, dev, rng):
+def one_tx(r, args, dev, eq, rng, pays=None):
+    """One transmission of `pays` (16-byte payloads; random if None). Returns True on PASS."""
     import sdr
+    from tx_lowfreq import GAIN
 
-    n = int(args.seconds * 25)
-    pays = [rng.bytes(16) for _ in range(n)]
-    if dev is not None:
-        r.m17_debug_deviation(dev)
+    if pays is None:
+        pays = [rng.bytes(16) for _ in range(int(args.seconds * 25))]
+    n = len(pays)
+    if dev is not None or eq is not None:
+        r.m17_debug_deviation(dev if dev is not None else 2000.0, eq)
         time.sleep(0.2)
-    cap = sdr.Capture(F * 1e6, 1.6 + n * 0.04 + 2.0, lna=8, vga=10).start()
+    cap = sdr.Capture(F * 1e6, 1.6 + n * 0.04 + 2.0, lna=GAIN[0], vga=GAIN[1]).start()
     time.sleep(0.8)
     done0 = len(r.m17_done)
     r.m17_start(args.src, "@ALL", 0)
@@ -66,9 +70,11 @@ def one_tx(r, args, dev, rng):
     iq = cap.wait()
     bb = sdr.fm_demod(iq, audio_rate=m17.FS, chan_bw=16000)
     np.save("../../.scratchpad/sdr/m17_bb.npy", bb)
+    np.save(f"../../.scratchpad/sdr/m17_bb_dev{dev or 0:.0f}_eq{'x' if eq is None else int(eq)}.npy", bb)
     rx = m17.Receiver(bb).run()
 
     label = f"dev {dev:.0f} Hz" if dev is not None else "default dev"
+    label += "" if eq is None else f", equaliser {'on' if eq else 'off'}"
     print(f"--- {label}: radio says {done}")
     if rx["lsf"] is None:
         print("  no LSF found")
@@ -97,6 +103,7 @@ def main():
     ap.add_argument("--seconds", type=float, default=4.0)
     ap.add_argument("--dev", default=None)
     ap.add_argument("--src", default="OE1LBS")
+    ap.add_argument("--eq", default=None, choices=["on", "off", "both"])
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     if args.selftest:
@@ -111,7 +118,8 @@ def main():
     time.sleep(0.5)
     rng = np.random.default_rng(17)
     devs = [float(d) for d in args.dev.split(",")] if args.dev else [None]
-    results = [one_tx(r, args, d, rng) for d in devs]
+    eqs = {None: [None], "on": [True], "off": [False], "both": [False, True]}[args.eq]
+    results = [one_tx(r, args, d, e, rng) for d in devs for e in eqs]
     r.close()
     sys.exit(0 if all(results) else 1)
 
