@@ -52,7 +52,7 @@ const fixtures = 'test/aprs/fixtures';
 
 /// Packets decoded by direwolf's `atest` (1.7) on the same fixture files.
 ///
-/// Provenance: *_16k.wav are files from tools/aprs_debug resampled to
+/// Provenance: *_16k.wav are files from the former tools/aprs_debug folder resampled to
 /// 16 kHz mono with sox (+0.3 s padding); radio_capture_* are excerpts of
 /// capture_143708.wav / capture_123619.wav (real SA818 over-air captures).
 /// *_opus24k.wav / *_opus8k.wav went through libopus with the ESP32's
